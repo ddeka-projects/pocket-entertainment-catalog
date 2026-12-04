@@ -1,4 +1,4 @@
-"""Work records share Journey's lifecycle, with independent categories and priority."""
+"""Work records share Journey's lifecycle, with independent categories."""
 
 from copy import deepcopy
 import re
@@ -10,7 +10,6 @@ from .model import ModelError, STATUSES, validate_lifecycle_dates, validate_time
 
 UNCATEGORIZED = "uncategorized"
 KINDS = ("project", "task")
-PRIORITIES = ("high", "low")
 FIELDS = {
     "id",
     "work_title",
@@ -19,7 +18,6 @@ FIELDS = {
     "source_ongoing",
     "category_id",
     "status",
-    "priority",
     "release_year",
     "notes",
     "dates",
@@ -69,11 +67,6 @@ def validate_work(record: Mapping[str, Any]) -> dict[str, Any]:
         raise ModelError("Choose an existing category.")
     if value["status"] not in STATUSES:
         raise ModelError("Work status is invalid.")
-    if value["status"] == "investigate":
-        if value["priority"] is not None:
-            raise ModelError("Investigate works cannot have a priority.")
-    elif value["priority"] not in PRIORITIES:
-        raise ModelError("Choose High or Low priority before leaving Investigate.")
     year = value["release_year"]
     if year is not None and (
         isinstance(year, bool) or not isinstance(year, int) or not 1000 <= year <= 9999

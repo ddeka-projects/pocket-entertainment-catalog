@@ -188,7 +188,6 @@ a:focus-visible {
 .backup-link { display: inline-flex; align-items: center; text-decoration: none; }
 .pagination { display: flex; align-items: center; justify-content: center; gap: 18px; margin: 28px 0; color: var(--muted-strong); font-size: 0.8rem; }
 .work-badges { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; color: var(--muted); font-size: 0.7rem; }
-.priority-badge[data-priority="high"] { color: var(--accent-bright); }
 .source-ongoing-badge { padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; }
 .category-list { margin-top: 25px; }
 .category-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 17px 0; border-top: 1px solid var(--line); }

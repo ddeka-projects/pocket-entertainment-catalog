@@ -49,7 +49,7 @@ class WorkService:
         }
         required = {"work_title", "kind", "category_id"}
         if legacy:
-            fields |= {"status", "priority"}
+            fields.add("status")
             required.add("status")
         CatalogService._require_payload(payload, fields, required=required)
         now = utc_timestamp()
@@ -64,7 +64,6 @@ class WorkService:
             "source_ongoing": payload.get("source_ongoing", False),
             "category_id": payload["category_id"],
             "status": payload["status"] if legacy else "investigate",
-            "priority": payload.get("priority") if legacy else None,
             "release_year": CatalogService._release_year(payload.get("release_year")),
             "notes": CatalogService._notes(payload.get("notes")),
             "dates": dict.fromkeys(DATE_FIELDS),
@@ -90,7 +89,6 @@ class WorkService:
                 "category_id",
                 "release_year",
                 "notes",
-                "priority",
             },
             required=set(),
         )
@@ -106,7 +104,7 @@ class WorkService:
                         else CatalogService._required_title
                     )
                     record[field] = cleaner(payload[field], field, maximum)
-            for field in ("kind", "category_id", "priority", "source_ongoing"):
+            for field in ("kind", "category_id", "source_ongoing"):
                 if field in payload:
                     record[field] = payload[field]
             if record["kind"] == "task" and "source_ongoing" not in payload:
@@ -126,7 +124,7 @@ class WorkService:
     ) -> dict[str, Any]:
         CatalogService._require_payload(
             payload,
-            {"status", "on", "priority", "notes", "adjust_prior_dates"},
+            {"status", "on", "notes", "adjust_prior_dates"},
             required={"status"},
         )
         target = payload["status"]
@@ -143,10 +141,6 @@ class WorkService:
             source = record["status"]
             if target not in TRANSITIONS[source]:
                 raise InvalidTransition(f"Cannot move {source} directly to {target}.")
-            if source == "investigate" and payload.get("priority") not in ("high", "low"):
-                raise InvalidRequest("Choose High or Low priority to move this work to Planned.")
-            if "priority" in payload:
-                record["priority"] = payload["priority"]
             if target != "paused" and not (source == "paused" and target == "ongoing"):
                 prior = STATUS_DATE_FIELDS[target][:-1]
                 fields = [
@@ -172,13 +166,13 @@ class WorkService:
     def correct_history(
         self, record_id: str, payload: Mapping[str, Any], *, expected_etag: str
     ) -> dict[str, Any]:
-        # Dates can be corrected, but this endpoint cannot bypass sequential statuses
-        # or turn an ordinary record into a legacy import.
-        CatalogService._require_payload(payload, {"dates"}, required={"dates"})
+        CatalogService._require_payload(payload, {"status", "dates"}, required={"dates"})
 
         def operation(record):
             CatalogService._require_active(record)
-            if record["dates"] != payload["dates"]:
+            status = payload.get("status", record["status"])
+            if record["status"] != status or record["dates"] != payload["dates"]:
+                record["status"] = status
                 record["dates"] = deepcopy(payload["dates"])
                 record["updated_at"] = utc_timestamp(after=record["updated_at"])
             return record

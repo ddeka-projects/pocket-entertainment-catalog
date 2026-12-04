@@ -98,7 +98,6 @@ const state = {
   categories: [],
   categoryFilter: "all",
   kindFilter: "all",
-  priorityFilter: "all",
   sourceOngoingFilter: "all",
   page: 1,
   pages: 1,
@@ -328,10 +327,6 @@ function updateSortDirectionControl() {
     rating: {
       asc: "Lowest rated first; unrated entries remain last",
       desc: "Highest rated first; unrated entries remain last",
-    },
-    priority: {
-      asc: "Unprioritized works first, then Low and High",
-      desc: "High priority first, then Low and unprioritized works",
     },
   };
   const description = descriptions[state.sort][direction];
@@ -748,7 +743,6 @@ async function openTransition(recordId, target) {
           <input name="on" type="date" required value="${today()}">
           <small>If this predates missing or later milestones, you will be asked before they are aligned to this date.</small>
         </label>` : `<p class="form-note full">The original Started date will be preserved; pausing and resuming do not add lifecycle dates.</p>`}
-        ${isWork && target === "planned" ? `<label class="field full"><span>Priority <span class="required">*</span></span>${workPrioritySelect(null)}<small>Choose a priority to move this work to Planned.</small></label>` : ""}
         ${terminal && !isWork ? `<fieldset class="field full fieldset-reset"><legend>Rating <small>(optional)</small></legend>${ratingPicker(null)}</fieldset>` : ""}
         ${terminal ? `<label class="field full"><span>${isWork ? "Notes" : "Final impression"}</span><textarea name="notes" maxlength="20000" placeholder="Anything you want to remember…">${escapeHTML(entry.record.notes || "")}</textarea></label>` : ""}
       </div>
@@ -762,18 +756,23 @@ async function openTransition(recordId, target) {
 }
 
 async function openHistoryCorrection(recordId) {
-  if (isWork) return openWorkHistory(recordId);
   if (!await acquireEditor()) return;
   const entry = entryById(recordId);
   if (!entry) {
-      toast("That journey is no longer available.", "error");
+    toast(`That ${itemName} is no longer available.`, "error");
     return;
   }
   const record = entry.record;
   state.sheet.mode = "history";
   state.sheet.entryId = recordId;
   state.sheet.dirty = false;
-  setSheetHeading(record.unit_title || "Lifecycle", "Correct history");
+  setSheetHeading(
+    isWork ? record.work_title : record.unit_title || "Lifecycle",
+    isWork ? "Correct History" : "Correct history",
+  );
+  const guidance = isWork
+    ? `Saving clears dates after the selected status.${record.legacy_history ? " For legacy work, leave all dates blank or fill every milestone through the selected status." : ""}`
+    : "This is for correcting backfilled or mistaken history. Leave every date blank for untouched legacy history, or provide every milestone through the selected status in chronological order.";
   const statusOptions = state.statuses.map((value) => `<option value="${value}"${record.status === value ? " selected" : ""}>${escapeHTML(statusInfo(value).label)}</option>`).join("");
   const dates = Object.entries(DATE_LABELS).map(([field, label]) => `
     <label class="field">
@@ -781,12 +780,12 @@ async function openHistoryCorrection(recordId) {
       <input name="${field}" type="date" value="${escapeAttribute(record.dates[field] || "")}">
     </label>`).join("");
   elements.sheetBody.innerHTML = `
-    <form id="history-form">
-      <p class="warning-panel">This is for correcting backfilled or mistaken history. Leave every date blank for untouched legacy history, or provide every milestone through the selected status in chronological order.</p>
+    <form id="history-form"${isWork && !record.legacy_history ? ' data-require-dates="true"' : ""}>
+      <p class="warning-panel">${guidance}</p>
       <div class="form-grid">
         <label class="field full"><span>Status</span><select name="status">${statusOptions}</select></label>
         ${dates}
-        <fieldset class="field full fieldset-reset"><legend>Rating</legend>${ratingPicker(record.rating)}</fieldset>
+        ${isWork ? "" : `<fieldset class="field full fieldset-reset"><legend>Rating</legend>${ratingPicker(record.rating)}</fieldset>`}
       </div>
       <div class="form-actions">
         <button class="primary-button" type="submit">Save corrected history</button>
@@ -807,6 +806,7 @@ function applyHistoryStatusRules() {
     const input = form.elements[field];
     const enabled = permitted.includes(field);
     input.disabled = !enabled;
+    input.required = enabled && form.dataset.requireDates === "true";
     if (!enabled) input.value = "";
   }
   const ratingInputs = form.querySelectorAll("input[name=rating]");
@@ -860,7 +860,6 @@ async function submitTransition(form) {
   const target = form.dataset.targetStatus;
   const on = data.get("on");
   const payload = { status: target };
-  if (isWork && target === "planned") payload.priority = data.get("priority");
   if (on) {
     payload.on = on;
     const fieldsToAdjust = priorDatesToAlign(entry.record, target, on);
@@ -905,7 +904,6 @@ function priorDatesToAlign(record, target, on) {
 }
 
 async function submitHistory(form) {
-  if (isWork) return submitWorkHistory(form);
   if (!state.editor.owned && !await acquireEditor()) return;
   const entry = entryById(state.sheet.entryId);
   if (!entry) return;
@@ -914,8 +912,8 @@ async function submitHistory(form) {
   const payload = {
     status,
     dates: Object.fromEntries(Object.keys(DATE_LABELS).map((field) => [field, data.get(field) || null])),
-    rating: ["completed", "discontinued"].includes(status) ? data.get("rating") || null : null,
   };
+  if (!isWork) payload.rating = ["completed", "discontinued"].includes(status) ? data.get("rating") || null : null;
   await runMutation(form, async () => {
     const response = await request(`/api/entries/${encodeURIComponent(entry.record.id)}/history`, {
       method: "PUT", body: payload, editor: true, etag: entry.etag,
@@ -924,7 +922,7 @@ async function submitHistory(form) {
     updateSync(response.sync);
     state.sheet.dirty = false;
     renderDetail(response.entry);
-      toast("Lifecycle history corrected.", "success");
+    toast("Lifecycle history corrected.", "success");
   });
 }
 
@@ -1104,7 +1102,6 @@ elements.sheetBody.addEventListener("submit", async (event) => {
 });
 
 elements.sheetBody.addEventListener("change", (event) => {
-  if (isWork && event.target.matches('#entry-form[data-legacy="true"] [name=status]')) applyLegacyStatusRules();
   if (isWork && event.target.matches('#entry-form [name=kind]')) applyWorkKindRules(event.target.form);
   if (event.target.matches("#history-form [name=status]")) applyHistoryStatusRules();
 });
@@ -1119,7 +1116,7 @@ elements.clearFilters.addEventListener("click", () => {
   state.search = "";
   elements.search.value = "";
   if (isWork) {
-    state.categoryFilter = state.kindFilter = state.priorityFilter = state.sourceOngoingFilter = "all";
+    state.categoryFilter = state.kindFilter = state.sourceOngoingFilter = "all";
     return refreshWorkFilters();
   }
   renderFilters();

@@ -226,22 +226,31 @@ class HTTPApplicationTests(unittest.TestCase):
                 self.call(
                     route + "/transition",
                     method="POST",
-                    payload={"status": "planned"},
+                    payload={"status": "planned", "priority": "high"},
                     headers=headers,
                 )[0],
             )
             status, planned = self.call(
                 route + "/transition",
                 method="POST",
-                payload={"status": "planned", "priority": "high"},
+                payload={"status": "planned"},
                 headers=headers,
             )
             self.assertEqual(200, status)
-            self.assertEqual("high", planned["entry"]["record"]["priority"])
+            self.assertEqual("planned", planned["entry"]["record"]["status"])
             self.assertEqual(
                 412,
                 self.call(route, method="PATCH", payload={"notes": "stale"}, headers=headers)[0],
             )
+            status, corrected = self.call(
+                route + "/history",
+                method="PUT",
+                payload={"status": "investigate", "dates": entry["record"]["dates"]},
+                headers=headers | {"If-Match": planned["entry"]["etag"]},
+            )
+            self.assertEqual(200, status)
+            self.assertEqual("investigate", corrected["entry"]["record"]["status"])
+            self.assertEqual(entry["record"]["dates"], corrected["entry"]["record"]["dates"])
             git_change.assert_not_called()
         self.assertEqual(before, self.server.store.path.read_bytes())
 
@@ -277,7 +286,6 @@ class HTTPApplicationTests(unittest.TestCase):
                 "kind": "project",
                 "category_id": "uncategorized",
                 "status": terminal,
-                "priority": "high",
                 "source_ongoing": True,
             }
             status, created = self.call(
@@ -323,7 +331,7 @@ class HTTPApplicationTests(unittest.TestCase):
                 )[0],
             )
             status, filtered = self.call(
-                f"/api/work/catalog?source_ongoing=true&status={terminal}&priority=high&kind=project"
+                f"/api/work/catalog?source_ongoing=true&status={terminal}&kind=project"
             )
             self.assertEqual(200, status)
             self.assertEqual([entry], filtered["entries"])
@@ -339,7 +347,7 @@ class HTTPApplicationTests(unittest.TestCase):
         self.assertIs(False, created["entry"]["record"]["source_ongoing"])
         self.assertEqual([], self.call("/api/work/catalog?source_ongoing=false")[1]["entries"])
         exported = self.call("/api/work/export")[1]
-        self.assertEqual(2, exported["schema_version"])
+        self.assertEqual(3, exported["schema_version"])
         self.assertEqual(
             [True, True, False], [record["source_ongoing"] for record in exported["works"]]
         )
@@ -366,7 +374,7 @@ class HTTPApplicationTests(unittest.TestCase):
             self.assertTrue(response.read().startswith(b"SQLite format 3\0"))
         status, exported = self.call("/api/work/export")
         self.assertEqual(200, status)
-        self.assertEqual(2, exported["schema_version"])
+        self.assertEqual(3, exported["schema_version"])
         self.assertEqual([], exported["works"])
 
     def test_explicit_legacy_route_requires_ownership_and_keeps_normal_creation_strict(self):
@@ -375,7 +383,6 @@ class HTTPApplicationTests(unittest.TestCase):
             "kind": "project",
             "category_id": "uncategorized",
             "status": "completed",
-            "priority": "high",
         }
         self.assertEqual(
             423, self.call("/api/work/legacy", method="POST", payload=payload, headers={})[0]
@@ -396,7 +403,7 @@ class HTTPApplicationTests(unittest.TestCase):
             self.call(
                 "/api/work/legacy",
                 method="POST",
-                payload=payload | {"priority": None},
+                payload=payload | {"dates": {}},
                 headers=headers,
             )[0],
         )

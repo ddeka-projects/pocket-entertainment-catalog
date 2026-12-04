@@ -18,21 +18,26 @@ from .storage import CatalogBusy, CatalogConflict, CatalogNotFound, StorageError
 from .work_model import UNCATEGORIZED, category_name, validate_work
 
 
-# Keep the version 1 base schema so fresh databases and existing installations
-# follow the same transactional migration path.
-SCHEMA = """
-CREATE TABLE metadata (revision INTEGER NOT NULL);
-INSERT INTO metadata VALUES (0);
-CREATE TABLE categories (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    name_key TEXT NOT NULL UNIQUE
-);
-CREATE TRIGGER protect_default_delete BEFORE DELETE ON categories
-WHEN OLD.id = 'uncategorized' BEGIN SELECT RAISE(ABORT, 'Uncategorized is reserved.'); END;
-CREATE TRIGGER protect_default_update BEFORE UPDATE ON categories
-WHEN OLD.id = 'uncategorized' BEGIN SELECT RAISE(ABORT, 'Uncategorized is reserved.'); END;
-CREATE TABLE works (
+SCHEMA_VERSION = 3
+BASE_SCHEMA = (
+    "CREATE TABLE metadata (revision INTEGER NOT NULL)",
+    "INSERT INTO metadata VALUES (0)",
+    """CREATE TABLE categories (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        name_key TEXT NOT NULL UNIQUE
+    )""",
+    """CREATE TRIGGER protect_default_delete BEFORE DELETE ON categories
+    WHEN OLD.id = 'uncategorized' BEGIN SELECT RAISE(ABORT, 'Uncategorized is reserved.'); END""",
+    """CREATE TRIGGER protect_default_update BEFORE UPDATE ON categories
+    WHEN OLD.id = 'uncategorized' BEGIN SELECT RAISE(ABORT, 'Uncategorized is reserved.'); END""",
+)
+SOURCE_ONGOING_COLUMN = (
+    "source_ongoing INTEGER NOT NULL DEFAULT 0 "
+    "CHECK(source_ongoing IN (0,1) AND (kind = 'project' OR source_ongoing = 0))"
+)
+WORKS_TABLE = """
+CREATE TABLE {table} (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
     work_title TEXT NOT NULL CHECK(length(trim(work_title)) BETWEEN 1 AND 300),
@@ -40,7 +45,6 @@ CREATE TABLE works (
     kind TEXT NOT NULL CHECK(kind IN ('project','task')),
     category_id TEXT NOT NULL REFERENCES categories(id),
     status TEXT NOT NULL CHECK(status IN ('investigate','planned','ongoing','paused','completed','discontinued')),
-    priority TEXT,
     release_year INTEGER CHECK(release_year IS NULL OR (typeof(release_year)='integer' AND release_year BETWEEN 1000 AND 9999)),
     notes TEXT CHECK(notes IS NULL OR length(notes) <= 20000),
     investigated_on TEXT, planned_on TEXT, started_on TEXT, ended_on TEXT,
@@ -48,8 +52,7 @@ CREATE TABLE works (
     updated_at TEXT NOT NULL CHECK(updated_at >= created_at),
     deleted_at TEXT CHECK(deleted_at IS NULL OR (deleted_at >= created_at AND deleted_at <= updated_at)),
     legacy_history INTEGER NOT NULL DEFAULT 0 CHECK(legacy_history IN (0,1)),
-    CHECK((status = 'investigate' AND priority IS NULL) OR
-          (status <> 'investigate' AND priority IS NOT NULL AND priority IN ('high','low'))),
+    {source_ongoing},
     CHECK((legacy_history = 1 AND investigated_on IS NULL AND planned_on IS NULL AND started_on IS NULL AND ended_on IS NULL) OR
           (investigated_on IS NOT NULL AND
            (status = 'investigate' OR planned_on IS NOT NULL) AND
@@ -61,14 +64,14 @@ CREATE TABLE works (
     CHECK(investigated_on IS NULL OR planned_on IS NULL OR investigated_on <= planned_on),
     CHECK(planned_on IS NULL OR started_on IS NULL OR planned_on <= started_on),
     CHECK(started_on IS NULL OR ended_on IS NULL OR started_on <= ended_on)
-);
-CREATE INDEX works_status ON works(deleted_at, status);
-CREATE INDEX works_category ON works(category_id);
-CREATE INDEX works_kind ON works(kind);
-CREATE INDEX works_priority ON works(priority);
-CREATE INDEX works_updated ON works(updated_at);
-PRAGMA user_version = 1;
+)
 """
+WORKS_INDEXES = (
+    "CREATE INDEX works_status ON works(deleted_at, status)",
+    "CREATE INDEX works_category ON works(category_id)",
+    "CREATE INDEX works_kind ON works(kind)",
+    "CREATE INDEX works_updated ON works(updated_at)",
+)
 WORK_COLUMNS = (
     "id",
     "work_title",
@@ -77,7 +80,6 @@ WORK_COLUMNS = (
     "source_ongoing",
     "category_id",
     "status",
-    "priority",
     "release_year",
     "notes",
     *DATE_FIELDS,
@@ -99,34 +101,50 @@ class WorkStore:
         with self.connection(write=True) as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0:
-                # executescript commits implicitly; include the schema and seed in
-                # one explicit transaction so initialization is never half-installed.
-                triggers = "".join(
-                    f"CREATE TRIGGER revision_{table}_{action} AFTER {action} ON {table} "
-                    "BEGIN UPDATE metadata SET revision = revision + 1; END;\n"
-                    for table in ("works", "categories")
-                    for action in ("INSERT", "UPDATE", "DELETE")
-                )
-                db.executescript(
-                    "BEGIN IMMEDIATE;\n"
-                    + SCHEMA
-                    + triggers
-                    + "INSERT INTO categories VALUES ('uncategorized','Uncategorized','uncategorized');"
-                )
-                version = 1
-            if version == 1:
-                # execute (not executescript) keeps DDL, backfill, and version in
-                # the open transaction. Preserve every other field, including
-                # timestamps; revision triggers still observe the explicit update.
-                db.execute(
-                    "ALTER TABLE works ADD COLUMN source_ongoing INTEGER NOT NULL DEFAULT 0 "
-                    "CHECK(source_ongoing IN (0,1) AND (kind = 'project' OR source_ongoing = 0))"
-                )
-                db.execute("UPDATE works SET source_ongoing = 0")
-                db.execute("PRAGMA user_version = 2")
-            elif version != 2:
+                for statement in BASE_SCHEMA:
+                    db.execute(statement)
+                db.execute(WORKS_TABLE.format(table="works", source_ongoing=SOURCE_ONGOING_COLUMN))
+                self._install_works_indexes_and_triggers(db)
+                self._install_revision_triggers(db, "categories")
+                db.execute("INSERT INTO categories VALUES ('uncategorized','Uncategorized','uncategorized')")
+            elif version in (1, 2):
+                if version == 1:
+                    db.execute(f"ALTER TABLE works ADD COLUMN {SOURCE_ONGOING_COLUMN}")
+                    db.execute("UPDATE works SET source_ongoing = 0")
+                self._remove_priority(db)
+            elif version != SCHEMA_VERSION:
                 raise StorageError("Unsupported Work database version.")
+            if version != SCHEMA_VERSION:
+                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._ready = True
+
+    @staticmethod
+    def _install_revision_triggers(db: sqlite3.Connection, table: str) -> None:
+        for action in ("INSERT", "UPDATE", "DELETE"):
+            db.execute(
+                f"CREATE TRIGGER revision_{table}_{action} AFTER {action} ON {table} "
+                "BEGIN UPDATE metadata SET revision = revision + 1; END"
+            )
+
+    def _install_works_indexes_and_triggers(self, db: sqlite3.Connection) -> None:
+        for statement in WORKS_INDEXES:
+            db.execute(statement)
+        self._install_revision_triggers(db, "works")
+
+    def _remove_priority(self, db: sqlite3.Connection) -> None:
+        # Rebuild the table to remove both the column and its status constraint.
+        sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'works'").fetchone()
+        db.execute(WORKS_TABLE.format(table="works_new", source_ongoing=SOURCE_ONGOING_COLUMN))
+        columns = ", ".join(("sequence", *WORK_COLUMNS))
+        db.execute(f"INSERT INTO works_new ({columns}) SELECT {columns} FROM works")
+        db.execute("DROP TABLE works")
+        db.execute("ALTER TABLE works_new RENAME TO works")
+        # Keep the sequence high-water mark even if the highest row was deleted.
+        db.execute("DELETE FROM sqlite_sequence WHERE name = 'works'")
+        if sequence is not None:
+            db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('works', ?)", sequence)
+        self._install_works_indexes_and_triggers(db)
+        db.execute("UPDATE metadata SET revision = revision + 1")
 
     @contextmanager
     def connection(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -282,7 +300,6 @@ class WorkStore:
             "status",
             "category",
             "kind",
-            "priority",
             "source_ongoing",
             "search",
             "sort",
@@ -305,18 +322,14 @@ class WorkStore:
         for key, column, values in (
             ("category", "category_id", None),
             ("kind", "kind", ("project", "task")),
-            ("priority", "priority", ("high", "low", "none")),
         ):
             item = query.get(key, "all")
             if item == "all":
                 continue
             if values is not None and item not in values:
                 raise InvalidRequest(f"Invalid {key} filter.")
-            if key == "priority" and item == "none":
-                clauses.append("w.priority IS NULL")
-            else:
-                clauses.append(f"w.{column} = ?")
-                args.append(item)
+            clauses.append(f"w.{column} = ?")
+            args.append(item)
         source_ongoing = query.get("source_ongoing", "all")
         if source_ongoing not in {"all", "true", "false"}:
             raise InvalidRequest("Invalid source_ongoing filter.")
@@ -338,7 +351,6 @@ class WorkStore:
             "journey": "w.sequence",
             "title": "fold(w.work_title)",
             "updated": "w.updated_at",
-            "priority": "CASE w.priority WHEN 'high' THEN 2 WHEN 'low' THEN 1 ELSE 0 END",
         }
         direction = query.get("direction", "desc")
         if sort not in sorts or direction not in {"asc", "desc"}:
@@ -397,7 +409,7 @@ class WorkStore:
     def export(self) -> dict[str, Any]:
         with self.connection() as db:
             return {
-                "schema_version": 2,
+                "schema_version": SCHEMA_VERSION,
                 "categories": [
                     dict(row)
                     for row in db.execute("SELECT id,name FROM categories ORDER BY name_key")

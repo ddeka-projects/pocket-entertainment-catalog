@@ -4,6 +4,7 @@
   check(pendingRequests[0].path === "/api/controller/claim", "Startup claims before reading data");
   mockRespond(pendingRequests[0], { token: "initial-token" });
   await flushMicrotasks();
+  check(!pendingRequests[1].path.includes("priority="), "Work browsing omits the removed priority filter");
   mockRespond(pendingRequests[1], initial);
   await flushMicrotasks();
   check(!state.loading && state.total === 0, "Empty profile loads");
@@ -85,26 +86,13 @@
   check(form.includes('<select name="category_id" required>'), "Category selection uses existing options");
   check(!form.includes('name="rating"') && !form.includes('name="priority"'), "Investigate has no rating or priority");
   check(form.includes('name="source_ongoing" type="checkbox">'), "New projects default Source Ongoing to unchecked");
-  const priority = workPrioritySelect(null);
-  check(priority.includes("required") && priority.includes('value="" disabled selected'), "Planning has no default priority");
-
   const legacyForm = workFormTemplate(null, { legacy: true });
   check(legacyForm.includes('data-legacy="true"') && legacyForm.includes('name="status"'), "Legacy creation explicitly selects an existing status");
-  check(legacyForm.includes('name="priority"') && !legacyForm.includes('type="date"'), "Legacy form requires priority without dates");
+  check(!legacyForm.includes('name="priority"') && !legacyForm.includes('type="date"'), "Legacy creation only needs a status for history");
   check(form.includes('data-action="add-legacy-work"') && !form.includes('name="status"'), "Ordinary creation offers a separate legacy flow");
-  const legacyNode = mockNode('#entry-form[data-legacy="true"]');
-  legacyNode.elements = { status: { value: "investigate" }, priority: { value: "high" } };
-  const savedQuery = elements.sheetBody.querySelector;
-  elements.sheetBody.querySelector = () => legacyNode;
-  applyLegacyStatusRules();
-  check(legacyNode.elements.priority.disabled && !legacyNode.elements.priority.required && legacyNode.elements.priority.value === "", "Investigate clears and disables legacy priority");
-  legacyNode.elements.status.value = "completed";
-  applyLegacyStatusRules();
-  check(!legacyNode.elements.priority.disabled && legacyNode.elements.priority.required, "Other legacy statuses require a priority");
-  elements.sheetBody.querySelector = savedQuery;
 
   const sourceProject = { id: "source-project", work_title: "Still releasing", kind: "project", category_id: "uncategorized",
-    status: "completed", priority: "high", source_ongoing: true, dates: Object.fromEntries(Object.keys(DATE_LABELS).map(f => [f, null])) };
+    status: "completed", source_ongoing: true, dates: Object.fromEntries(Object.keys(DATE_LABELS).map(f => [f, null])) };
   check(workCardTemplate({ record: sourceProject }).includes('class="source-ongoing-badge">Source Ongoing'), "Enabled projects have a subtle card indicator");
   check(!workCardTemplate({ record: { ...sourceProject, source_ongoing: false } }).includes("Source Ongoing"), "Unflagged projects omit the indicator");
   check(!workCardTemplate({ record: { ...sourceProject, kind: "task" } }).includes("Source Ongoing"), "Tasks omit the source indicator");
@@ -150,6 +138,34 @@
     mockRespond(refresh, initial);
     await submitted;
   }
+
+  const dates = { investigated_on: "2020-01-01", planned_on: "2020-01-02", started_on: "2020-01-03", ended_on: "2020-01-04" };
+  const completed = { record: { ...sourceProject, dates }, etag: "completed-version" };
+  renderWorkDetail(completed);
+  check(elements.sheetBody.innerHTML.includes('data-action="correct-history">Correct History'), "Work details offer Correct History");
+  const historyForm = mockNode("work-history-form");
+  historyForm.dataset.requireDates = "true";
+  historyForm.elements = { status: { value: "completed" }, ...Object.fromEntries(Object.entries(dates).map(([field, value]) => [field, { value }])) };
+  const savedQuery = elements.sheetBody.querySelector;
+  elements.sheetBody.querySelector = (selector) => selector === "#history-form" ? historyForm : savedQuery.call(elements.sheetBody, selector);
+  await openHistoryCorrection(completed.record.id);
+  check(elements.sheetBody.innerHTML.includes('<select name="status">') && !elements.sheetBody.innerHTML.includes('name="rating"'), "Work history offers the status picker");
+  historyForm.elements.status.value = "planned";
+  elements.sheetBody.listeners.change[0]({ target: { matches: (selector) => selector === "#history-form [name=status]" } });
+  check(historyForm.elements.investigated_on.value === dates.investigated_on && historyForm.elements.planned_on.required, "Rewinding keeps earlier milestones");
+  check(historyForm.elements.started_on.disabled && historyForm.elements.started_on.value === "" && historyForm.elements.ended_on.value === "", "Rewinding clears later milestones");
+  historyForm.values = Object.fromEntries(Object.entries(historyForm.elements).filter(([, input]) => !input.disabled).map(([field, { value }]) => [field, value]));
+  const savedHistory = submitHistory(historyForm);
+  const historyRequest = pendingRequests[pendingRequests.length - 1];
+  const corrected = JSON.parse(historyRequest.options.body);
+  check(historyRequest.path === "/api/work/entries/source-project/history" && historyRequest.options.headers["If-Match"] === completed.etag, "Work history uses the opened version and correct endpoint");
+  check(corrected.status === "planned" && corrected.dates.started_on === null && corrected.dates.ended_on === null && !Object.hasOwn(corrected, "rating"), "History saves the selected status and cleared dates together");
+  mockRespond(historyRequest, { entry: { record: { ...completed.record, ...corrected }, etag: "planned-version" } });
+  await flushMicrotasks();
+  mockRespond(pendingRequests[pendingRequests.length - 1], initial);
+  await savedHistory;
+  check(state.sheet.mode === "detail" && state.detailEntry.record.status === "planned", "History save shows the corrected record");
+  elements.sheetBody.querySelector = savedQuery;
   globalThis.FormData = originalFormData;
 
   const denied = request("/api/work/catalog").catch(error => error);

@@ -4,7 +4,7 @@ function mockNode(selector) {
   if (!mockNodes.has(selector)) mockNodes.set(selector, {
     innerHTML: "", textContent: "", value: "", hidden: false, dataset: {}, listeners: {},
     classList: { add() {}, remove() {} },
-    setAttribute() {}, removeAttribute() {}, append() {}, remove() {},
+    setAttribute() {}, removeAttribute() {}, append() {}, remove() {}, focus() {},
     addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); },
     querySelector(s) { return mockNode(selector + " " + s); },
     querySelectorAll() { return []; },

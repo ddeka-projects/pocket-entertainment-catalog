@@ -16,15 +16,12 @@ function setupProfile() {
   elements.mediaFilters.hidden = true;
   document.querySelector("#work-controls").hidden = false;
   elements.sort.querySelector('[value="journey"]').textContent = "Work order";
-  const priorityOption = elements.sort.querySelector('[value="rating"]');
-  priorityOption.value = "priority";
-  priorityOption.textContent = "Priority";
-  state.sortDirections.priority = "desc";
+  elements.sort.querySelector('[value="rating"]').remove();
   elements.syncLabel.textContent = "Local storage";
   elements.syncButton.dataset.state = "unavailable";
   elements.syncButton.title = "Work changes are saved on the server.";
   elements.syncButton.setAttribute("aria-label", "Work storage status");
-  for (const [id, field] of [["work-category", "categoryFilter"], ["work-kind", "kindFilter"], ["work-priority", "priorityFilter"], ["work-source", "sourceOngoingFilter"]]) {
+  for (const [id, field] of [["work-category", "categoryFilter"], ["work-kind", "kindFilter"], ["work-source", "sourceOngoingFilter"]]) {
     document.querySelector(`#${id}`).addEventListener("change", (event) => {
       state[field] = event.target.value;
       refreshWorkFilters();
@@ -45,7 +42,7 @@ async function loadWorkCatalog({ quiet = false } = {}) {
   if (!quiet) renderLoading();
   const params = new URLSearchParams({
     status: state.statusFilter, category: state.categoryFilter, kind: state.kindFilter,
-    priority: state.priorityFilter, source_ongoing: state.sourceOngoingFilter, search: state.search, sort: state.sort,
+    source_ongoing: state.sourceOngoingFilter, search: state.search, sort: state.sort,
     direction: state.sortDirections[state.sort], page: String(state.page), page_size: "48",
   });
   try {
@@ -112,7 +109,6 @@ function renderWorkFilters() {
     `<option value="${escapeAttribute(c.id)}">${escapeHTML(c.name)}</option>`).join("");
   category.value = state.categoryFilter;
   document.querySelector("#work-kind").value = state.kindFilter;
-  document.querySelector("#work-priority").value = state.priorityFilter;
   document.querySelector("#work-source").value = state.sourceOngoingFilter;
 }
 
@@ -143,7 +139,7 @@ function workCardTemplate({ record }) {
       <span class="card-topline"><span class="media-label">${escapeHTML(categoryLabel(record.category_id))}</span><span class="status-label">${record.deleted_at ? "Deleted" : statusInfo(record.status).label}</span></span>
       <h2>${escapeHTML(record.work_title)}</h2>
       ${record.unit_title ? `<span class="unit-title">${escapeHTML(record.unit_title)}</span>` : ""}
-      <span class="work-badges"><span>${titleCase(record.kind)}</span>${record.priority ? `<span class="priority-badge" data-priority="${record.priority}">${titleCase(record.priority)} priority</span>` : ""}${record.kind === "project" && record.source_ongoing ? '<span class="source-ongoing-badge">Source Ongoing</span>' : ""}</span>
+      <span class="work-badges"><span>${titleCase(record.kind)}</span>${record.kind === "project" && record.source_ongoing ? '<span class="source-ongoing-badge">Source Ongoing</span>' : ""}</span>
       <span class="card-footer"><span>${escapeHTML([cardDate(record), record.release_year].filter(Boolean).join(" · ") || "Date unknown")}</span></span>
     </span></button>`;
 }
@@ -157,7 +153,6 @@ function renderWorkDetail(entry) {
   setSheetHeading(record.unit_title || titleCase(record.kind), record.work_title);
   const chips = [record.deleted_at ? "Deleted" : statusInfo(record.status).label,
     categoryLabel(record.category_id), titleCase(record.kind),
-    record.priority ? `${titleCase(record.priority)} priority` : null,
     record.kind === "project" && record.source_ongoing ? "Source Ongoing" : null, record.release_year].filter(Boolean);
   const timeline = Object.entries(DATE_LABELS).map(([field, label]) =>
     `<div class="timeline-row${record.dates[field] ? " is-known" : ""}"><span class="timeline-dot" aria-hidden="true"></span><span>${label}</span><span class="timeline-date${record.dates[field] ? "" : " is-unknown"}">${record.dates[field] ? escapeHTML(formatDate(record.dates[field])) : "Unknown"}</span></div>`).join("");
@@ -169,12 +164,8 @@ function renderWorkDetail(entry) {
     ${record.legacy_history ? '<p class="form-note">Backfilled history may have unknown lifecycle dates.</p>' : ""}
     <div class="detail-actions">${record.deleted_at
       ? '<button class="primary-button" type="button" data-action="restore">Restore work</button>'
-      : `${transitions}<button class="secondary-button" type="button" data-action="edit">Edit details</button><button class="text-button" type="button" data-action="correct-history">Correct dates</button><button class="danger-button" type="button" data-action="delete">Delete</button>`}</div>
+      : `${transitions}<button class="secondary-button" type="button" data-action="edit">Edit details</button><button class="text-button" type="button" data-action="correct-history">Correct History</button><button class="danger-button" type="button" data-action="delete">Delete</button>`}</div>
     <details class="correction-panel"><summary>Record information</summary><p class="form-note">ID: ${escapeHTML(record.id)}<br>Created: ${escapeHTML(formatTimestamp(record.created_at))}<br>Updated: ${escapeHTML(formatTimestamp(record.updated_at))}${record.deleted_at ? `<br>Deleted: ${escapeHTML(formatTimestamp(record.deleted_at))}` : ""}</p></details>`;
-}
-
-function workPrioritySelect(value) {
-  return `<select name="priority" required><option value="" disabled${!value ? " selected" : ""}>Choose a priority</option><option value="high"${value === "high" ? " selected" : ""}>High</option><option value="low"${value === "low" ? " selected" : ""}>Low</option></select>`;
 }
 
 async function openLegacyCreate() {
@@ -188,18 +179,8 @@ async function openLegacyCreate() {
   }
   setSheetHeading("Historical project or task", "Add legacy work");
   elements.sheetBody.innerHTML = workFormTemplate(null, { legacy: true });
-  applyLegacyStatusRules();
   bindDirtyForm();
   focusFirstInSheet();
-}
-
-function applyLegacyStatusRules() {
-  const form = elements.sheetBody.querySelector('#entry-form[data-legacy="true"]');
-  if (!form) return;
-  const investigate = form.elements.status.value === "investigate";
-  form.elements.priority.disabled = investigate;
-  form.elements.priority.required = !investigate;
-  if (investigate) form.elements.priority.value = "";
 }
 
 function applyWorkKindRules(form) {
@@ -214,7 +195,7 @@ function workFormTemplate(record, { legacy = false } = {}) {
   const categories = state.categories.map((c) => `<option value="${escapeAttribute(c.id)}"${c.id === (record?.category_id || "uncategorized") ? " selected" : ""}>${escapeHTML(c.name)}</option>`).join("");
   const introduction = legacy
     ? '<p class="warning-panel">For historical work whose dates are unknown. Choose its existing status; all lifecycle dates will be left blank.</p>'
-    : '<p class="form-note">New works begin in Investigate. Choose a priority when you move to Planned.</p><button class="text-button" type="button" data-action="add-legacy-work">Adding old work? Add legacy work</button>';
+    : '<p class="form-note">New works begin in Investigate.</p><button class="text-button" type="button" data-action="add-legacy-work">Adding old work? Add legacy work</button>';
   return `${record ? "" : introduction}
     <form id="entry-form" data-legacy="${legacy}"><div class="form-grid">
       <label class="field full"><span>Work title <span class="required">*</span></span><input name="work_title" required maxlength="300" autocomplete="off" value="${escapeAttribute(record?.work_title || "")}"></label>
@@ -223,7 +204,6 @@ function workFormTemplate(record, { legacy = false } = {}) {
       <label class="field"><span>Category</span><select name="category_id" required>${categories}</select><small>Categories are managed separately.</small></label>
       <label class="field full source-field"${record?.kind === "task" ? " hidden" : ""}><span>Source material</span><span class="source-toggle"><input name="source_ongoing" type="checkbox"${record?.kind === "task" ? " disabled" : record?.source_ongoing ? " checked" : ""}><span>Source Ongoing</span></span><small>The source material is still being released. You can change this after finishing your editing work.</small></label>
       ${legacy ? `<label class="field"><span>Existing status</span><select name="status" required>${state.statuses.map((s) => `<option value="${s}"${s === "completed" ? " selected" : ""}>${statusInfo(s).label}</option>`).join("")}</select></label>` : ""}
-      ${legacy || (record && record.status !== "investigate") ? `<label class="field"><span>Priority</span>${workPrioritySelect(record?.priority || null)}${legacy ? '<small>Investigate has no priority; other statuses require High or Low.</small>' : ""}</label>` : ""}
       <label class="field"><span>Release year</span><input name="release_year" type="number" inputmode="numeric" min="1000" max="9999" placeholder="Optional" value="${record?.release_year ?? ""}"></label>
       <label class="field full"><span>Notes</span><textarea name="notes" maxlength="20000">${escapeHTML(record?.notes || "")}</textarea></label>
     </div><div class="form-actions"><button class="primary-button" type="submit">${record ? "Save changes" : legacy ? "Add legacy work" : "Add work"}</button><button class="secondary-button" type="button" data-action="cancel-form">Cancel</button></div></form>`;
@@ -236,11 +216,7 @@ async function submitWorkEntry(form) {
   const legacy = !existing && form.dataset.legacy === "true";
   const payload = Object.fromEntries(["work_title", "unit_title", "kind", "category_id", "release_year", "notes"].map((f) => [f, data.get(f) || null]));
   payload.source_ongoing = payload.kind === "project" && data.get("source_ongoing") === "on";
-  if (existing && existing.record.status !== "investigate") payload.priority = data.get("priority");
-  if (legacy) {
-    payload.status = data.get("status");
-    payload.priority = payload.status === "investigate" ? null : data.get("priority");
-  }
+  if (legacy) payload.status = data.get("status");
   await runMutation(form, async () => {
     const response = await request(existing ? `/api/entries/${encodeURIComponent(existing.record.id)}` : legacy ? "/api/work/legacy" : "/api/entries", {
       method: existing ? "PATCH" : "POST", body: payload, editor: true, etag: existing?.etag,
@@ -248,35 +224,6 @@ async function submitWorkEntry(form) {
     await upsertEntry(response.entry);
     toast(existing ? "Work updated." : legacy ? "Legacy work added with unknown dates." : "Work added to Investigate.", "success");
     await closeLayer({ force: true });
-  });
-}
-
-async function openWorkHistory(recordId) {
-  if (!await acquireEditor()) return;
-  const entry = entryById(recordId);
-  if (!entry) return;
-  state.sheet.mode = "history";
-  state.sheet.dirty = false;
-  setSheetHeading(entry.record.work_title, "Correct dates");
-  elements.sheetBody.innerHTML = `<form id="history-form"><p class="form-note">Correct the dates for this ${statusInfo(entry.record.status).label.toLowerCase()} work. Status changes follow the normal progression.${entry.record.legacy_history ? " All dates may remain unknown for this backfilled work." : " Every milestone through the current status is required."}</p><div class="form-grid">${Object.entries(DATE_LABELS).map(([field, label]) => {
-    const allowed = STATUS_DATE_FIELDS[entry.record.status].includes(field);
-    return `<label class="field"><span>${label} on</span><input name="${field}" type="date" ${allowed ? "" : "disabled"} ${allowed && !entry.record.legacy_history ? "required" : ""} value="${escapeAttribute(entry.record.dates[field] || "")}"></label>`;
-  }).join("")}</div><div class="form-actions"><button class="primary-button" type="submit">Save corrected dates</button><button class="secondary-button" type="button" data-action="back-to-detail">Back</button></div></form>`;
-  bindDirtyForm();
-  focusFirstInSheet();
-}
-
-async function submitWorkHistory(form) {
-  if (!state.editor.owned && !await acquireEditor()) return;
-  const entry = entryById(state.sheet.entryId);
-  const data = new FormData(form);
-  await runMutation(form, async () => {
-    const response = await request(`/api/entries/${encodeURIComponent(entry.record.id)}/history`, {
-      method: "PUT", body: { dates: Object.fromEntries(Object.keys(DATE_LABELS).map((f) => [f, data.get(f) || null])) }, editor: true, etag: entry.etag,
-    });
-    await upsertEntry(response.entry);
-    renderWorkDetail(response.entry);
-    toast("Lifecycle dates corrected.", "success");
   });
 }
 
