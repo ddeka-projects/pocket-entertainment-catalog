@@ -1,7 +1,10 @@
 "use strict";
 
-const isWork = new URLSearchParams(window.location.search).get("profile") === "work";
-const itemName = isWork ? "work" : "journey";
+const profile = new URLSearchParams(window.location.search).get("profile");
+const isProject = profile === "project" || profile === "work";
+const isTask = profile === "task";
+const isLocalProfile = isProject || isTask;
+const itemName = isTask ? "task" : isProject ? "project" : "journey";
 
 const MEDIA = {
   anime: { label: "Anime", color: "#eaa2b6" },
@@ -79,7 +82,7 @@ const state = {
   entries: [],
   mediaTypes: Object.keys(MEDIA),
   statuses: Object.keys(STATUS),
-  statusFilter: "all",
+  statusFilter: isTask ? "ready" : "all",
   mediaFilter: "all",
   search: "",
   sort: "journey",
@@ -97,13 +100,12 @@ const state = {
   catalogRevision: null,
   categories: [],
   categoryFilter: "all",
-  kindFilter: "all",
   sourceOngoingFilter: "all",
   page: 1,
   pages: 1,
   total: 0,
   counts: {},
-  workRequest: 0,
+  localRequest: 0,
   detailEntry: null,
 };
 
@@ -127,7 +129,7 @@ function randomIdentity(prefix) {
 }
 
 async function request(path, options = {}) {
-  if (isWork && path.startsWith("/api/entries")) path = path.replace("/api/entries", "/api/work/entries");
+  if (isProject && path.startsWith("/api/entries")) path = path.replace("/api/entries", "/api/work/entries");
   const method = options.method || "GET";
   const headers = { Accept: "application/json" };
   let body;
@@ -173,7 +175,7 @@ async function request(path, options = {}) {
 }
 
 async function loadCatalog({ quiet = false } = {}) {
-  if (isWork) return loadWorkCatalog({ quiet });
+  if (isLocalProfile) return loadLocalCatalog({ quiet });
   if (state.refreshing) return;
   state.refreshing = true;
   if (!quiet) {
@@ -226,7 +228,8 @@ function renderLoadError(error) {
 }
 
 function renderFilters() {
-  if (isWork) return renderWorkFilters();
+  if (isTask) return renderLocalStatusFilters(["ready", "done", "trash"]);
+  if (isProject) return renderProjectFilters();
   const activeRecords = state.entries.filter(({ record }) => !record.deleted_at);
   const statusCounts = Object.fromEntries(state.statuses.map((status) => [status, 0]));
   let trashCount = 0;
@@ -249,7 +252,8 @@ function renderFilters() {
 }
 
 function render() {
-  if (isWork) return renderWork();
+  if (isTask) return renderTasks();
+  if (isProject) return renderProjects();
   const active = state.entries.filter(({ record }) => !record.deleted_at);
   const statusCounts = countBy(active, ({ record }) => record.status);
   elements.totalCount.textContent = String(active.length);
@@ -336,7 +340,6 @@ function updateSortDirectionControl() {
 }
 
 function cardTemplate(entry) {
-  if (isWork) return workCardTemplate(entry);
   const record = entry.record;
   const media = mediaInfo(record.media_type);
   const status = statusInfo(record.status);
@@ -440,14 +443,14 @@ function today() {
 }
 
 function entryById(recordId) {
-  if (isWork && state.sheet.entryId === recordId && state.detailEntry?.record.id === recordId) return state.detailEntry;
+  if (isLocalProfile && state.sheet.entryId === recordId && state.detailEntry?.record.id === recordId) return state.detailEntry;
   return state.entries.find(({ record }) => record.id === recordId) || null;
 }
 
 async function upsertEntry(entry) {
-  if (isWork) {
+  if (isLocalProfile) {
     state.detailEntry = entry;
-    return loadWorkCatalog({ quiet: true });
+    return loadLocalCatalog({ quiet: true });
   }
   const index = state.entries.findIndex(({ record }) => record.id === entry.record.id);
   if (index === -1) {
@@ -461,7 +464,7 @@ async function upsertEntry(entry) {
 }
 
 function updateSync(sync) {
-  if (isWork) return;
+  if (isLocalProfile) return;
   if (!sync) return;
   state.sync = sync;
   const labels = {
@@ -578,7 +581,8 @@ function openDetail(recordId) {
 }
 
 function renderDetail(entry) {
-  if (isWork) return renderWorkDetail(entry);
+  if (isTask) return renderTaskDetail(entry);
+  if (isProject) return renderProjectDetail(entry);
   const record = entry.record;
   const media = mediaInfo(record.media_type);
   const status = statusInfo(record.status);
@@ -618,16 +622,20 @@ function renderDetail(entry) {
     <div class="timeline" aria-label="Lifecycle dates">${timeline}</div>
     ${record.import ? `<p class="form-note">Backfilled from the ${escapeHTML(record.import.source)} sheet${record.import.position ? ` at legacy position ${record.import.position}` : ""}. Unknown lifecycle dates are intentionally left blank.</p>` : ""}
     <div class="detail-actions">${activeActions}</div>
-    <details class="correction-panel">
-      <summary>Record information</summary>
-      <p class="form-note">ID: ${escapeHTML(record.id)}<br>Created: ${escapeHTML(formatTimestamp(record.created_at))}<br>Updated: ${escapeHTML(formatTimestamp(record.updated_at))}${record.deleted_at ? `<br>Deleted: ${escapeHTML(formatTimestamp(record.deleted_at))}` : ""}</p>
-    </details>`;
+    ${recordInformation(record)}`;
+}
+
+function recordInformation(record) {
+  return `<details class="correction-panel">
+    <summary>Record information</summary>
+    <p class="form-note">ID: ${escapeHTML(record.id)}<br>Created: ${escapeHTML(formatTimestamp(record.created_at))}<br>Updated: ${escapeHTML(formatTimestamp(record.updated_at))}${record.deleted_at ? `<br>Deleted: ${escapeHTML(formatTimestamp(record.deleted_at))}` : ""}</p>
+  </details>`;
 }
 
 async function openCreate() {
   if (!await acquireEditor()) return;
   openLayer("create");
-  setSheetHeading(`New ${itemName}`, "Add to your radar");
+  setSheetHeading(`New ${itemName}`, isProject ? "Add project" : "Add to your radar");
   elements.sheetBody.innerHTML = entryFormTemplate(null);
   bindDirtyForm();
 }
@@ -649,7 +657,7 @@ async function openEdit(recordId) {
 }
 
 function entryFormTemplate(record) {
-  if (isWork) return workFormTemplate(record);
+  if (isProject) return projectFormTemplate(record);
   const isCreate = record === null;
   const selectedMedia = record?.media_type || preferredMediaType();
   const mediaOptions = state.mediaTypes.map((value) => `<option value="${value}"${selectedMedia === value ? " selected" : ""}>${escapeHTML(mediaInfo(value).label)}</option>`).join("");
@@ -743,8 +751,8 @@ async function openTransition(recordId, target) {
           <input name="on" type="date" required value="${today()}">
           <small>If this predates missing or later milestones, you will be asked before they are aligned to this date.</small>
         </label>` : `<p class="form-note full">The original Started date will be preserved; pausing and resuming do not add lifecycle dates.</p>`}
-        ${terminal && !isWork ? `<fieldset class="field full fieldset-reset"><legend>Rating <small>(optional)</small></legend>${ratingPicker(null)}</fieldset>` : ""}
-        ${terminal ? `<label class="field full"><span>${isWork ? "Notes" : "Final impression"}</span><textarea name="notes" maxlength="20000" placeholder="Anything you want to remember…">${escapeHTML(entry.record.notes || "")}</textarea></label>` : ""}
+        ${terminal && !isProject ? `<fieldset class="field full fieldset-reset"><legend>Rating <small>(optional)</small></legend>${ratingPicker(null)}</fieldset>` : ""}
+        ${terminal ? `<label class="field full"><span>${isProject ? "Notes" : "Final impression"}</span><textarea name="notes" maxlength="20000" placeholder="Anything you want to remember…">${escapeHTML(entry.record.notes || "")}</textarea></label>` : ""}
       </div>
       <div class="form-actions">
         <button class="${target === "discontinued" ? "danger-button" : target === "paused" ? "secondary-button" : "primary-button"}" type="submit">${label}</button>
@@ -767,10 +775,10 @@ async function openHistoryCorrection(recordId) {
   state.sheet.entryId = recordId;
   state.sheet.dirty = false;
   setSheetHeading(
-    isWork ? record.work_title : record.unit_title || "Lifecycle",
-    isWork ? "Correct History" : "Correct history",
+    isProject ? record.work_title : record.unit_title || "Lifecycle",
+    isProject ? "Correct History" : "Correct history",
   );
-  const guidance = isWork
+  const guidance = isProject
     ? `Saving clears dates after the selected status.${record.legacy_history ? " For legacy work, leave all dates blank or fill every milestone through the selected status." : ""}`
     : "This is for correcting backfilled or mistaken history. Leave every date blank for untouched legacy history, or provide every milestone through the selected status in chronological order.";
   const statusOptions = state.statuses.map((value) => `<option value="${value}"${record.status === value ? " selected" : ""}>${escapeHTML(statusInfo(value).label)}</option>`).join("");
@@ -780,12 +788,12 @@ async function openHistoryCorrection(recordId) {
       <input name="${field}" type="date" value="${escapeAttribute(record.dates[field] || "")}">
     </label>`).join("");
   elements.sheetBody.innerHTML = `
-    <form id="history-form"${isWork && !record.legacy_history ? ' data-require-dates="true"' : ""}>
+    <form id="history-form"${isProject && !record.legacy_history ? ' data-require-dates="true"' : ""}>
       <p class="warning-panel">${guidance}</p>
       <div class="form-grid">
         <label class="field full"><span>Status</span><select name="status">${statusOptions}</select></label>
         ${dates}
-        ${isWork ? "" : `<fieldset class="field full fieldset-reset"><legend>Rating</legend>${ratingPicker(record.rating)}</fieldset>`}
+        ${isProject ? "" : `<fieldset class="field full fieldset-reset"><legend>Rating</legend>${ratingPicker(record.rating)}</fieldset>`}
       </div>
       <div class="form-actions">
         <button class="primary-button" type="submit">Save corrected history</button>
@@ -825,7 +833,7 @@ function bindDirtyForm() {
 }
 
 async function submitEntryForm(form) {
-  if (isWork) return submitWorkEntry(form);
+  if (isProject) return submitProjectEntry(form);
   if (!state.editor.owned && !await acquireEditor()) return;
   const data = new FormData(form);
   const payload = {
@@ -871,7 +879,7 @@ async function submitTransition(form) {
     }
   }
   if (["completed", "discontinued"].includes(target)) {
-    if (!isWork) payload.rating = data.get("rating") || null;
+    if (!isProject) payload.rating = data.get("rating") || null;
     payload.notes = data.get("notes") || null;
   }
   await runMutation(form, async () => {
@@ -882,7 +890,7 @@ async function submitTransition(form) {
     updateSync(response.sync);
     state.sheet.dirty = false;
     renderDetail(response.entry);
-      toast(`${isWork ? "Work" : "Journey"} moved to ${statusInfo(target).label}.`, "success");
+      toast(`${isProject ? "Project" : "Journey"} moved to ${statusInfo(target).label}.`, "success");
   });
 }
 
@@ -913,7 +921,7 @@ async function submitHistory(form) {
     status,
     dates: Object.fromEntries(Object.keys(DATE_LABELS).map((field) => [field, data.get(field) || null])),
   };
-  if (!isWork) payload.rating = ["completed", "discontinued"].includes(status) ? data.get("rating") || null : null;
+  if (!isProject) payload.rating = ["completed", "discontinued"].includes(status) ? data.get("rating") || null : null;
   await runMutation(form, async () => {
     const response = await request(`/api/entries/${encodeURIComponent(entry.record.id)}/history`, {
       method: "PUT", body: payload, editor: true, etag: entry.etag,
@@ -936,7 +944,7 @@ async function deleteEntry() {
     });
     await upsertEntry(response.entry);
     updateSync(response.sync);
-    toast(`${isWork ? "Work" : "Journey"} moved to Trash.`, "success");
+    toast(`${isProject ? "Project" : "Journey"} moved to Trash.`, "success");
     await closeLayer({ force: true });
   } catch (error) {
     mutationError(error);
@@ -952,7 +960,7 @@ async function restoreEntry() {
     });
     await upsertEntry(response.entry);
     updateSync(response.sync);
-    toast(`${isWork ? "Work" : "Journey"} restored.`, "success");
+    toast(`${isProject ? "Project" : "Journey"} restored.`, "success");
     await closeLayer({ force: true });
   } catch (error) {
     mutationError(error);
@@ -983,7 +991,7 @@ function mutationError(error) {
 }
 
 async function retrySync() {
-  if (isWork) {
+  if (isLocalProfile) {
     openWorkStorage();
     return;
   }
@@ -1006,12 +1014,28 @@ async function retrySync() {
   }
 }
 
-function toast(message, kind = "info", duration = 3600) {
+function toast(message, kind = "info", duration = 3600, action = null) {
   const item = document.createElement("div");
   item.className = `toast ${kind}`;
   item.textContent = message;
+  let timeout = window.setTimeout(() => item.remove(), duration);
+  if (action) {
+    item.classList.add("toast-with-action");
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = action.label;
+    button.addEventListener("click", () => {
+      window.clearTimeout(timeout);
+      item.remove();
+      action.run();
+    });
+    button.addEventListener("focus", () => window.clearTimeout(timeout));
+    button.addEventListener("blur", () => {
+      timeout = window.setTimeout(() => item.remove(), duration);
+    });
+    item.append(button);
+  }
   elements.toastRegion.append(item);
-  window.setTimeout(() => item.remove(), duration);
 }
 
 function escapeHTML(value) {
@@ -1028,7 +1052,7 @@ elements.statusFilters.addEventListener("click", (event) => {
   const button = event.target.closest("[data-status]");
   if (!button) return;
   state.statusFilter = button.dataset.status;
-  if (isWork) return refreshWorkFilters();
+  if (isLocalProfile) return refreshLocalFilters();
   renderFilters();
   render();
 });
@@ -1043,14 +1067,14 @@ elements.mediaFilters.addEventListener("click", (event) => {
 
 elements.search.addEventListener("input", () => {
   state.search = elements.search.value;
-  if (isWork) return queueWorkSearch();
+  if (isLocalProfile) return queueLocalSearch();
   render();
 });
 
 elements.sort.addEventListener("change", () => {
   state.sort = elements.sort.value;
   updateSortDirectionControl();
-  if (isWork) return refreshWorkFilters();
+  if (isLocalProfile) return refreshLocalFilters();
   render();
 });
 
@@ -1058,7 +1082,7 @@ elements.sortDirection.addEventListener("click", () => {
   const current = state.sortDirections[state.sort];
   state.sortDirections[state.sort] = current === "asc" ? "desc" : "asc";
   updateSortDirectionControl();
-  if (isWork) return refreshWorkFilters();
+  if (isLocalProfile) return refreshLocalFilters();
   render();
 });
 
@@ -1075,10 +1099,10 @@ elements.grid.addEventListener("click", (event) => {
 elements.sheetBody.addEventListener("click", async (event) => {
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (!action) return;
-  if (isWork && action === "download-backup") return downloadWorkFile("backup");
-  if (isWork && action === "export-json") return downloadWorkFile("export");
-  if (isWork && action.startsWith("category-")) return handleCategoryAction(action, event);
-  if (isWork && action === "add-legacy-work") return openLegacyCreate();
+  if (isLocalProfile && action === "download-backup") return downloadWorkFile("backup");
+  if (isLocalProfile && action === "export-json") return downloadWorkFile("export");
+  if (isProject && action.startsWith("category-")) return handleCategoryAction(action, event);
+  if (isProject && action === "add-legacy-project") return openLegacyCreate();
   if (action === "edit") await openEdit(state.sheet.entryId);
   if (action === "transition") await openTransition(state.sheet.entryId, event.target.closest("[data-target-status]").dataset.targetStatus);
   if (action === "correct-history") await openHistoryCorrection(state.sheet.entryId);
@@ -1098,11 +1122,11 @@ elements.sheetBody.addEventListener("submit", async (event) => {
   if (event.target.id === "entry-form") await submitEntryForm(event.target);
   if (event.target.id === "transition-form") await submitTransition(event.target);
   if (event.target.id === "history-form") await submitHistory(event.target);
-  if (isWork && event.target.id === "category-form") await submitCategory(event.target);
+  if (isProject && event.target.id === "category-form") await submitCategory(event.target);
+  if (isTask && event.target.id === "task-edit-form") await submitTaskEdit(event.target);
 });
 
 elements.sheetBody.addEventListener("change", (event) => {
-  if (isWork && event.target.matches('#entry-form [name=kind]')) applyWorkKindRules(event.target.form);
   if (event.target.matches("#history-form [name=status]")) applyHistoryStatusRules();
 });
 
@@ -1111,13 +1135,13 @@ elements.closeSheet.addEventListener("click", () => closeLayer());
 elements.sheetScrim.addEventListener("click", () => closeLayer());
 elements.syncButton.addEventListener("click", retrySync);
 elements.clearFilters.addEventListener("click", () => {
-  state.statusFilter = "all";
+  state.statusFilter = isTask ? "ready" : "all";
   state.mediaFilter = "all";
   state.search = "";
   elements.search.value = "";
-  if (isWork) {
-    state.categoryFilter = state.kindFilter = state.sourceOngoingFilter = "all";
-    return refreshWorkFilters();
+  if (isLocalProfile) {
+    state.categoryFilter = state.sourceOngoingFilter = "all";
+    return refreshLocalFilters();
   }
   renderFilters();
   render();
@@ -1138,7 +1162,7 @@ document.addEventListener("keydown", (event) => {
 });
 
 function trapSheetFocus(event) {
-  const focusable = [...elements.sheet.querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), details > summary")]
+  const focusable = [...elements.sheet.querySelectorAll("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], details > summary")]
     .filter((element) => element.offsetParent !== null);
   if (!focusable.length) return;
   const first = focusable[0];

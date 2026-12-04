@@ -1,4 +1,4 @@
-"""Work operations, independent of Journey persistence and Git synchronization."""
+"""Project operations, independent of Journey persistence and Git synchronization."""
 
 from copy import deepcopy
 from typing import Any, Mapping
@@ -41,13 +41,12 @@ class WorkService:
         fields = {
             "work_title",
             "unit_title",
-            "kind",
             "source_ongoing",
             "category_id",
             "release_year",
             "notes",
         }
-        required = {"work_title", "kind", "category_id"}
+        required = {"work_title", "category_id"}
         if legacy:
             fields.add("status")
             required.add("status")
@@ -60,7 +59,6 @@ class WorkService:
             "unit_title": CatalogService._optional_title(
                 payload.get("unit_title"), "unit_title", 200
             ),
-            "kind": payload["kind"],
             "source_ongoing": payload.get("source_ongoing", False),
             "category_id": payload["category_id"],
             "status": payload["status"] if legacy else "investigate",
@@ -84,7 +82,6 @@ class WorkService:
             {
                 "work_title",
                 "unit_title",
-                "kind",
                 "source_ongoing",
                 "category_id",
                 "release_year",
@@ -104,11 +101,9 @@ class WorkService:
                         else CatalogService._required_title
                     )
                     record[field] = cleaner(payload[field], field, maximum)
-            for field in ("kind", "category_id", "source_ongoing"):
+            for field in ("category_id", "source_ongoing"):
                 if field in payload:
                     record[field] = payload[field]
-            if record["kind"] == "task" and "source_ongoing" not in payload:
-                record["source_ongoing"] = False
             if "release_year" in payload:
                 record["release_year"] = CatalogService._release_year(payload["release_year"])
             if "notes" in payload:

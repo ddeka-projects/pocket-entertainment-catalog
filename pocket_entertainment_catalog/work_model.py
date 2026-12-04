@@ -1,4 +1,4 @@
-"""Work records share Journey's lifecycle, with independent categories."""
+"""Project records share Journey's lifecycle, with independent categories."""
 
 from copy import deepcopy
 import re
@@ -9,12 +9,12 @@ from .model import ModelError, STATUSES, validate_lifecycle_dates, validate_time
 
 
 UNCATEGORIZED = "uncategorized"
-KINDS = ("project", "task")
+TASK_STATUSES = ("ready", "done")
+TASK_TITLE_LIMIT = 600
 FIELDS = {
     "id",
     "work_title",
     "unit_title",
-    "kind",
     "source_ongoing",
     "category_id",
     "status",
@@ -57,12 +57,8 @@ def validate_work(record: Mapping[str, Any]) -> dict[str, Any]:
             or any(c in item for c in "\r\n\t")
         ):
             raise ModelError(f"{field} must be trimmed single-line text.")
-    if value["kind"] not in KINDS:
-        raise ModelError("kind must be project or task.")
     if not isinstance(value["source_ongoing"], bool):
         raise ModelError("source_ongoing must be a boolean.")
-    if value["kind"] == "task" and value["source_ongoing"]:
-        raise ModelError("Source Ongoing applies only to projects.")
     if not isinstance(value["category_id"], str) or not value["category_id"]:
         raise ModelError("Choose an existing category.")
     if value["status"] not in STATUSES:

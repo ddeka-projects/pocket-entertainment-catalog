@@ -14,6 +14,7 @@ from pocket_entertainment_catalog.model import (
 )
 from pocket_entertainment_catalog.service import DeletedEntry, InvalidRequest, InvalidTransition
 from pocket_entertainment_catalog.storage import CatalogConflict, StorageError
+from pocket_entertainment_catalog.task_service import TaskService
 from pocket_entertainment_catalog.work_model import validate_work
 from pocket_entertainment_catalog.work_service import WorkService
 from pocket_entertainment_catalog.work_storage import WorkStore
@@ -32,7 +33,6 @@ class WorkTests(unittest.TestCase):
             {
                 "work_title": "Kaleido Star",
                 "unit_title": "Season 1",
-                "kind": "project",
                 "category_id": "uncategorized",
             }
             | overrides
@@ -53,12 +53,11 @@ class WorkTests(unittest.TestCase):
         )
         entry = self.create()
         self.assertIs(False, entry["record"]["source_ongoing"])
-        self.assertIs(False, self.create(kind="task")["record"]["source_ongoing"])
         restarted = WorkService(WorkStore(self.path))
         self.assertEqual(entry, restarted.entry(entry["record"]["id"])["entry"])
 
     def test_explicit_legacy_creation_selects_status_without_fabricating_dates(self):
-        base = {"work_title": "Old project", "kind": "project", "category_id": "uncategorized"}
+        base = {"work_title": "Old project", "category_id": "uncategorized"}
         for status in ("investigate", "planned", "ongoing", "paused", "completed", "discontinued"):
             entry = self.service.create_legacy(base | {"status": status})["entry"]
             self.assertEqual(status, entry["record"]["status"])
@@ -71,8 +70,7 @@ class WorkTests(unittest.TestCase):
 
     def test_legacy_creation_validates_status_and_server_owned_fields(self):
         base = {
-            "work_title": "Old task",
-            "kind": "task",
+            "work_title": "Old project",
             "category_id": "uncategorized",
             "status": "completed",
         }
@@ -96,7 +94,6 @@ class WorkTests(unittest.TestCase):
         entry = self.service.create_legacy(
             {
                 "work_title": "Old project",
-                "kind": "project",
                 "category_id": "uncategorized",
                 "status": "planned",
             }
@@ -124,7 +121,6 @@ class WorkTests(unittest.TestCase):
                 entry = self.service.create_legacy(
                     {
                         "work_title": "Still releasing",
-                        "kind": "project",
                         "category_id": "uncategorized",
                         "status": status,
                         "source_ongoing": True,
@@ -181,7 +177,7 @@ class WorkTests(unittest.TestCase):
         )
         entry = self.service.entry(entry["record"]["id"])["entry"]
         entry = self.service.delete(entry["record"]["id"], expected_etag=entry["etag"])["entry"]
-        self.assertIs(True, self.store.export()["works"][0]["source_ongoing"])
+        self.assertIs(True, self.store.export()["projects"][0]["source_ongoing"])
         with self.assertRaises(DeletedEntry):
             self.service.update(
                 entry["record"]["id"], {"source_ongoing": False}, expected_etag=entry["etag"]
@@ -197,7 +193,7 @@ class WorkTests(unittest.TestCase):
             entry, WorkService(WorkStore(backup)).entry(entry["record"]["id"])["entry"]
         )
 
-    def test_source_ongoing_requires_a_boolean_and_is_only_enabled_for_projects(self):
+    def test_source_ongoing_requires_a_boolean(self):
         entry = self.create()
         for value in (None, 0, 1, "false", "true", [], {}):
             with self.subTest(value=value):
@@ -210,45 +206,24 @@ class WorkTests(unittest.TestCase):
                         expected_etag=entry["etag"],
                     )
         self.assertEqual(entry, self.service.entry(entry["record"]["id"])["entry"])
-        with self.assertRaises(ModelError):
+        with self.assertRaises(InvalidRequest):
             self.create(kind="task", source_ongoing=True)
-        task = self.create(kind="task")
-        with self.assertRaises(ModelError):
+        with self.assertRaises(InvalidRequest):
             self.service.update(
-                task["record"]["id"], {"source_ongoing": True}, expected_etag=task["etag"]
+                entry["record"]["id"], {"kind": "task"}, expected_etag=entry["etag"]
             )
-        project = self.service.update(
-            task["record"]["id"],
-            {"kind": "project", "source_ongoing": True},
-            expected_etag=task["etag"],
-        )["entry"]
-        with self.assertRaises(ModelError):
-            self.service.update(
-                project["record"]["id"],
-                {"kind": "task", "source_ongoing": True},
-                expected_etag=project["etag"],
-            )
-        task = self.service.update(
-            project["record"]["id"], {"kind": "task"}, expected_etag=project["etag"]
-        )["entry"]
-        self.assertIs(False, task["record"]["source_ongoing"])
-        project = self.service.update(
-            task["record"]["id"], {"kind": "project"}, expected_etag=task["etag"]
-        )["entry"]
-        self.assertIs(False, project["record"]["source_ongoing"])
 
     def test_source_filters_combine_with_existing_filters_and_pagination(self):
         category = self.category("Manga")
         base = {
             "work_title": "Manga edit",
-            "kind": "project",
             "category_id": category["id"],
             "status": "completed",
         }
         completed = self.service.create_legacy(base | {"source_ongoing": True})["entry"]
         self.service.create_legacy(base)
         self.create(source_ongoing=True)
-        self.create(kind="task")
+        TaskService(self.store).create({"title": "Manga clip"})
         trash = self.create(source_ongoing=True)
         self.service.delete(trash["record"]["id"], expected_etag=trash["etag"])
         selected = self.service.catalog(
@@ -256,17 +231,12 @@ class WorkTests(unittest.TestCase):
                 "source_ongoing": "true",
                 "status": "completed",
                 "category": category["id"],
-                "kind": "project",
                 "search": "manga",
             }
         )
         self.assertEqual([completed], selected["entries"])
-        self.assertEqual(4, selected["counts"]["all"])
+        self.assertEqual(3, selected["counts"]["all"])
         self.assertEqual(1, self.service.catalog({"source_ongoing": "false"})["total"])
-        for value in ("true", "false"):
-            self.assertEqual(
-                0, self.service.catalog({"source_ongoing": value, "kind": "task"})["total"]
-            )
         self.assertEqual(
             1, self.service.catalog({"source_ongoing": "true", "status": "trash"})["total"]
         )
@@ -282,36 +252,31 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(
             (2, 2, 2, 1), (page["total"], page["pages"], page["page"], len(page["entries"]))
         )
-        self.assertEqual(4, self.service.catalog({"source_ongoing": "all"})["total"])
+        self.assertEqual(3, self.service.catalog({"source_ongoing": "all"})["total"])
         for value in ("", "1", "0", "yes", "TRUE"):
             with self.assertRaises(InvalidRequest):
                 self.service.catalog({"source_ongoing": value})
 
     def test_sql_enforces_source_constraints_and_defaults_new_rows_to_false(self):
         project = self.create(source_ongoing=True)
-        task = self.create(kind="task")
-        for entry, value in ((project, None), (project, 2), (project, "true"), (task, 1)):
+        for value in (None, 2, "true"):
             with self.assertRaises(InvalidRequest):
                 with self.store.connection(write=True) as db:
                     db.execute(
-                        "UPDATE works SET source_ongoing = ? WHERE id = ?",
-                        (value, entry["record"]["id"]),
+                        "UPDATE projects SET source_ongoing = ? WHERE id = ?",
+                        (value, project["record"]["id"]),
                     )
-            self.assertEqual(entry, self.service.entry(entry["record"]["id"])["entry"])
-        with self.assertRaises(InvalidRequest):
-            with self.store.connection(write=True) as db:
-                db.execute(
-                    "UPDATE works SET kind = 'task' WHERE id = ?", (project["record"]["id"],)
-                )
+            self.assertEqual(project, self.service.entry(project["record"]["id"])["entry"])
         with self.store.connection(write=True) as db:
             columns = [
                 row[1]
-                for row in db.execute("PRAGMA table_info(works)")
+                for row in db.execute("PRAGMA table_info(projects)")
                 if row[1] not in {"sequence", "id", "source_ongoing"}
             ]
             record_id = new_record_id("SQL default", project["record"]["created_at"])
             db.execute(
-                f"INSERT INTO works (id,{','.join(columns)}) SELECT ?,{','.join(columns)} FROM works WHERE id = ?",
+                f"INSERT INTO projects (id,{','.join(columns)}) "
+                f"SELECT ?,{','.join(columns)} FROM projects WHERE id = ?",
                 (record_id, project["record"]["id"]),
             )
         self.assertIs(False, self.store.get(record_id).value["source_ongoing"])
@@ -411,7 +376,6 @@ class WorkTests(unittest.TestCase):
         legacy = self.service.create_legacy(
             {
                 "work_title": "Old work",
-                "kind": "task",
                 "category_id": "uncategorized",
                 "status": "completed",
             }
@@ -527,7 +491,6 @@ class WorkTests(unittest.TestCase):
         for n in range(109):
             entry = self.create(
                 work_title=f"Work {n:03}",
-                kind="task" if n % 2 else "project",
                 category_id=category["id"] if n < 10 else "uncategorized",
             )
             if n < 5:
@@ -538,19 +501,18 @@ class WorkTests(unittest.TestCase):
         self.assertEqual((109, 3, 48), (page["total"], page["pages"], len(page["entries"])))
         self.assertEqual("Work 048", page["entries"][0]["record"]["work_title"])
         self.assertEqual(5, self.service.catalog({"status": "planned"})["total"])
-        self.assertEqual(
-            5, self.service.catalog({"kind": "task", "category": category["id"]})["total"]
-        )
+        self.assertEqual(10, self.service.catalog({"category": category["id"]})["total"])
         self.assertEqual(10, self.service.catalog({"search": "ANIME"})["total"])
         self.assertEqual(1, self.service.catalog({"search": "Work 108"})["total"])
         self.assertEqual(1, self.service.catalog({"page": "999", "search": "Work 108"})["page"])
         for query in (
             {"page": "0"},
             {"page_size": "101"},
-            {"sort": "notes;DROP TABLE works"},
+            {"sort": "notes;DROP TABLE projects"},
             {"status": "bad"},
             {"priority": "high"},
             {"sort": "priority"},
+            {"kind": "task"},
         ):
             with self.assertRaises(InvalidRequest):
                 self.service.catalog(query)
@@ -559,11 +521,13 @@ class WorkTests(unittest.TestCase):
         entry = self.create()
         with self.assertRaises(InvalidRequest):
             with self.store.connection(write=True) as db:
-                db.execute("UPDATE works SET status='planned' WHERE id=?", (entry["record"]["id"],))
+                db.execute(
+                    "UPDATE projects SET status='planned' WHERE id=?", (entry["record"]["id"],)
+                )
         with self.assertRaises(InvalidRequest):
             with self.store.connection(write=True) as db:
                 db.execute(
-                    "UPDATE works SET category_id='missing' WHERE id=?", (entry["record"]["id"],)
+                    "UPDATE projects SET category_id='missing' WHERE id=?", (entry["record"]["id"],)
                 )
         self.assertEqual(entry, self.service.entry(entry["record"]["id"])["entry"])
 
@@ -626,9 +590,9 @@ class WorkTests(unittest.TestCase):
         entry = self.create()
         self.service.delete(entry["record"]["id"], expected_etag=entry["etag"])
         exported = self.store.export()
-        self.assertEqual(3, exported["schema_version"])
-        self.assertEqual(1, len(exported["works"]))
-        self.assertIsNotNone(exported["works"][0]["deleted_at"])
+        self.assertEqual(4, exported["schema_version"])
+        self.assertEqual(1, len(exported["projects"]))
+        self.assertIsNotNone(exported["projects"][0]["deleted_at"])
         backups = list((self.path.parent / "work-backups").glob("*.sqlite3"))
         self.assertEqual(1, len(backups))
         with closing(sqlite3.connect(backups[0])) as db:
@@ -655,7 +619,7 @@ class WorkTests(unittest.TestCase):
         self.assertEqual(7, len(snapshots))
         self.assertTrue(snapshots[0].name.endswith("2026-10-03.sqlite3"))
         with closing(sqlite3.connect(snapshots[-1])) as db:
-            self.assertEqual(9, db.execute("SELECT COUNT(*) FROM works").fetchone()[0])
+            self.assertEqual(9, db.execute("SELECT COUNT(*) FROM projects").fetchone()[0])
 
     def test_backup_failure_does_not_misreport_a_committed_save(self):
         with patch.object(self.store, "_daily_backup", side_effect=OSError("Full backup disk")):
@@ -668,11 +632,19 @@ class WorkMigrationTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.path = Path(self.temporary.name) / "version-1.sqlite3"
-        # Start with the original version 1 schema, before source_ongoing exists.
-        with closing(sqlite3.connect(self.path)) as db:
-            fixture = Path(__file__).parent / "fixtures" / "work-v1.sql"
+
+    def make_legacy_database(self, version):
+        path = Path(self.temporary.name) / f"version-{version}.sqlite3"
+        fixture_version = 3 if version == 3 else 1
+        fixture = Path(__file__).parent / "fixtures" / f"work-v{fixture_version}.sql"
+        with closing(sqlite3.connect(path)) as db:
             db.executescript(fixture.read_text(encoding="utf-8"))
+            if version == 2:
+                db.execute(
+                    "ALTER TABLE works ADD COLUMN source_ongoing INTEGER NOT NULL DEFAULT 0 "
+                    "CHECK(source_ongoing IN (0,1) AND (kind = 'project' OR source_ongoing = 0))"
+                )
+                db.execute("PRAGMA user_version = 2")
             db.executemany(
                 "INSERT INTO categories VALUES (?,?,?)",
                 [("uncategorized", "Uncategorized", "uncategorized"), ("manga", "Manga", "manga")],
@@ -697,9 +669,6 @@ class WorkMigrationTests(unittest.TestCase):
                                 "kind": kind,
                                 "category_id": "manga" if n % 2 else "uncategorized",
                                 "status": status,
-                                "priority": (
-                                    None if status == "investigate" else "high" if n % 2 else "low"
-                                ),
                                 "release_year": 2020 if n % 2 else None,
                                 "notes": "Keep these notes. 漫画\nSecond line." if n % 2 else None,
                                 **{
@@ -715,140 +684,102 @@ class WorkMigrationTests(unittest.TestCase):
                                 "deleted_at": "2020-01-02T00:00:00.000Z" if deleted else None,
                                 "legacy_history": int(legacy),
                             }
+                            if version < 3:
+                                row["priority"] = None if status == "investigate" else "high"
+                            if version >= 2:
+                                row["source_ongoing"] = int(kind == "project" and not deleted)
                             db.execute(
                                 f"INSERT INTO works ({','.join(row)}) VALUES ({','.join('?' for _ in row)})",
                                 list(row.values()),
                             )
+            db.execute("UPDATE sqlite_sequence SET seq = seq + 10 WHERE name = 'works'")
             db.commit()
-        self.before = self.snapshot()
+        return path
 
-    def snapshot(self):
-        with closing(sqlite3.connect(self.path)) as db:
+    def snapshot(self, path):
+        with closing(sqlite3.connect(path)) as db:
             db.row_factory = sqlite3.Row
+            tables = {
+                row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
             return {
                 "version": db.execute("PRAGMA user_version").fetchone()[0],
-                "columns": [row[1] for row in db.execute("PRAGMA table_info(works)")],
-                "works": [dict(row) for row in db.execute("SELECT * FROM works ORDER BY sequence")],
-                "categories": [
-                    dict(row) for row in db.execute("SELECT * FROM categories ORDER BY id")
-                ],
-                "sequences": [tuple(row) for row in db.execute("SELECT * FROM sqlite_sequence")],
+                "records": {
+                    table: [dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY id")]
+                    for table in ("works", "projects", "tasks", "categories")
+                    if table in tables
+                },
+                "sequences": dict(db.execute("SELECT name,seq FROM sqlite_sequence")),
                 "revision": db.execute("SELECT revision FROM metadata").fetchone()[0],
                 "schema": [
                     tuple(row)
-                    for row in db.execute(
-                        "SELECT type,name,sql FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY name"
-                    )
+                    for row in db.execute("SELECT type,name,sql FROM sqlite_master ORDER BY name")
                 ],
             }
 
-    def test_v1_migration_explicitly_backfills_every_row_and_preserves_existing_values(self):
-        self.assertEqual(1, self.before["version"])
-        self.assertNotIn("source_ongoing", self.before["columns"])
-        store = WorkStore(self.path)
-        after = self.snapshot()
-        self.assertEqual(3, after["version"])
-        self.assertEqual(
-            [column for column in self.before["columns"] if column != "priority"]
-            + ["source_ongoing"],
-            after["columns"],
-        )
-        self.assertEqual(len(self.before["works"]), len(after["works"]))
-        for previous, migrated in zip(self.before["works"], after["works"]):
-            expected = {field: value for field, value in previous.items() if field != "priority"}
-            self.assertEqual(expected | {"source_ongoing": 0}, migrated)
-            self.assertIs(False, store.get(previous["id"]).value["source_ongoing"])
-            validate_work(store.get(previous["id"]).value)
-        for key in ("categories", "sequences"):
-            self.assertEqual(self.before[key], after[key])
-        self.assertEqual(
-            [item for item in self.before["schema"] if item[1] != "works_priority"], after["schema"]
-        )
-        self.assertEqual(self.before["revision"] + len(after["works"]) + 1, after["revision"])
-        with closing(sqlite3.connect(self.path)) as db:
-            self.assertEqual("ok", db.execute("PRAGMA integrity_check").fetchone()[0])
-            self.assertEqual([], db.execute("PRAGMA foreign_key_check").fetchall())
-        self.assertEqual(len(after["works"]), len(store.export()["works"]))
+    def test_supported_versions_split_works_and_preserve_each_project(self):
+        for version in (1, 2, 3):
+            with self.subTest(version=version):
+                path = self.make_legacy_database(version)
+                before = self.snapshot(path)
+                store = WorkStore(path)
+                after = self.snapshot(path)
+                self.assertEqual(4, after["version"])
+                self.assertNotIn("works", after["records"])
+                self.assertEqual(before["records"]["categories"], after["records"]["categories"])
+                expected_projects, expected_tasks = [], []
+                for work in before["records"]["works"]:
+                    if work["kind"] == "project":
+                        expected = {k: v for k, v in work.items() if k not in {"kind", "priority"}}
+                        expected.setdefault("source_ongoing", 0)
+                        expected_projects.append(expected)
+                        validate_work(store.get(work["id"]).value)
+                    else:
+                        title = work["work_title"]
+                        if work["unit_title"]:
+                            title += f" — {work['unit_title']}"
+                        deleted_at = work["deleted_at"]
+                        if work["status"] == "discontinued" and deleted_at is None:
+                            deleted_at = work["updated_at"]
+                        expected_tasks.append(
+                            {
+                                "id": work["id"],
+                                "title": title,
+                                "notes": work["notes"],
+                                "status": "done" if work["status"] == "completed" else "ready",
+                                "created_at": work["created_at"],
+                                "updated_at": work["updated_at"],
+                                "deleted_at": deleted_at,
+                            }
+                        )
+                self.assertEqual(expected_projects, after["records"]["projects"])
+                self.assertEqual(expected_tasks, after["records"]["tasks"])
+                self.assertEqual({"projects": before["sequences"]["works"]}, after["sequences"])
+                self.assertEqual(before["revision"] + 1, after["revision"])
+                with closing(sqlite3.connect(path)) as db:
+                    self.assertEqual("ok", db.execute("PRAGMA integrity_check").fetchone()[0])
+                    self.assertEqual([], db.execute("PRAGMA foreign_key_check").fetchall())
+                WorkStore(path)
+                self.assertEqual(after, self.snapshot(path))
 
-    def test_migration_failure_rolls_back_schema_rows_revision_and_version_then_can_retry(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute(
-                "CREATE TRIGGER fail_backfill BEFORE UPDATE ON works BEGIN SELECT RAISE(ABORT, 'simulated migration failure'); END"
-            )
-        before = self.snapshot()
-        with self.assertRaises(InvalidRequest):
-            WorkStore(self.path)
-        self.assertEqual(before, self.snapshot())
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute("DROP TRIGGER fail_backfill")
-        WorkStore(self.path)
-        self.assertEqual(3, self.snapshot()["version"])
+    def test_failed_split_rolls_back_both_tables_and_can_retry(self):
+        path = self.make_legacy_database(3)
+        before = self.snapshot(path)
+        with (
+            patch(
+                "pocket_entertainment_catalog.work_storage.EDITING_INDEXES",
+                ("CREATE INDEX invalid ON tasks(category_id)",),
+            ),
+            self.assertRaises(StorageError),
+        ):
+            WorkStore(path)
+        self.assertEqual(before, self.snapshot(path))
 
-    def test_v2_upgrade_preserves_flags_and_sequence_and_rolls_back_on_failure(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            db.execute(
-                "ALTER TABLE works ADD COLUMN source_ongoing INTEGER NOT NULL DEFAULT 0 "
-                "CHECK(source_ongoing IN (0,1) AND (kind = 'project' OR source_ongoing = 0))"
-            )
-            db.execute("UPDATE works SET source_ongoing = (kind = 'project')")
-            db.execute("UPDATE sqlite_sequence SET seq = seq + 10 WHERE name = 'works'")
-            db.execute("PRAGMA user_version = 2")
-            db.commit()
-        before = self.snapshot()
-        with patch(
-            "pocket_entertainment_catalog.work_storage.WORKS_INDEXES",
-            ("CREATE INDEX works_priority ON works(priority)",),
-        ), self.assertRaises(StorageError):
-            WorkStore(self.path)
-        self.assertEqual(before, self.snapshot())
-
-        store = WorkStore(self.path)
-        after = self.snapshot()
-        self.assertEqual(3, after["version"])
-        self.assertEqual(
-            [
-                {key: value for key, value in row.items() if key != "priority"}
-                for row in before["works"]
-            ],
-            after["works"],
-        )
-        self.assertEqual(before["sequences"], after["sequences"])
-        self.assertEqual(before["revision"] + 1, after["revision"])
-        WorkService(store).create(
-            {"work_title": "New work", "kind": "project", "category_id": "uncategorized"}
-        )
-        self.assertEqual(
-            before["sequences"][0][1] + 1, self.snapshot()["works"][-1]["sequence"]
-        )
-        self.assertEqual(after["revision"] + 1, self.snapshot()["revision"])
-
-    def test_reopening_migrated_database_preserves_flags_and_defaults_new_entries(self):
-        service = WorkService(WorkStore(self.path))
-        row = next(
-            row
-            for row in self.before["works"]
-            if row["kind"] == "project"
-            and row["status"] == "completed"
-            and row["deleted_at"] is None
-        )
-        entry = service.entry(row["id"])["entry"]
-        entry = service.update(row["id"], {"source_ongoing": True}, expected_etag=entry["etag"])[
-            "entry"
-        ]
-        before_restart = self.snapshot()
-        restarted = WorkService(WorkStore(self.path))
-        self.assertEqual(before_restart, self.snapshot())
-        self.assertEqual(entry, restarted.entry(row["id"])["entry"])
-        for kind in ("project", "task"):
-            payload = {"work_title": "After migration", "kind": kind, "category_id": "manga"}
-            self.assertIs(False, restarted.create(payload)["entry"]["record"]["source_ongoing"])
-            self.assertIs(
-                False,
-                restarted.create_legacy(payload | {"status": "completed"})["entry"]["record"][
-                    "source_ongoing"
-                ],
-            )
-        task = next(row for row in self.before["works"] if row["kind"] == "task")
-        with self.assertRaises(InvalidRequest):
-            with restarted.store.connection(write=True) as db:
-                db.execute("UPDATE works SET source_ongoing = 1 WHERE id = ?", (task["id"],))
+        store = WorkStore(path)
+        after = self.snapshot(path)
+        self.assertEqual(4, after["version"])
+        WorkService(store).create({"work_title": "New project", "category_id": "uncategorized"})
+        TaskService(store).create({"title": "New task"})
+        saved = self.snapshot(path)
+        self.assertEqual({"projects": before["sequences"]["works"] + 1}, saved["sequences"])
+        self.assertEqual(after["revision"] + 2, saved["revision"])

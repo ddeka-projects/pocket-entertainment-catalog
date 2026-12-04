@@ -12,13 +12,13 @@ import tempfile
 import threading
 from typing import Any, Callable, Iterator
 
-from .model import DATE_FIELDS, new_record_id, record_etag, utc_timestamp
+from .model import DATE_FIELDS, STATUSES, new_record_id, record_etag, utc_timestamp
 from .service import InvalidRequest
 from .storage import CatalogBusy, CatalogConflict, CatalogNotFound, StorageError, StoredRecord
-from .work_model import UNCATEGORIZED, category_name, validate_work
+from .work_model import TASK_STATUSES, TASK_TITLE_LIMIT, UNCATEGORIZED, category_name, validate_work
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 BASE_SCHEMA = (
     "CREATE TABLE metadata (revision INTEGER NOT NULL)",
     "INSERT INTO metadata VALUES (0)",
@@ -32,17 +32,12 @@ BASE_SCHEMA = (
     """CREATE TRIGGER protect_default_update BEFORE UPDATE ON categories
     WHEN OLD.id = 'uncategorized' BEGIN SELECT RAISE(ABORT, 'Uncategorized is reserved.'); END""",
 )
-SOURCE_ONGOING_COLUMN = (
-    "source_ongoing INTEGER NOT NULL DEFAULT 0 "
-    "CHECK(source_ongoing IN (0,1) AND (kind = 'project' OR source_ongoing = 0))"
-)
-WORKS_TABLE = """
-CREATE TABLE {table} (
+PROJECTS_TABLE = """
+CREATE TABLE projects (
     sequence INTEGER PRIMARY KEY AUTOINCREMENT,
     id TEXT NOT NULL UNIQUE,
     work_title TEXT NOT NULL CHECK(length(trim(work_title)) BETWEEN 1 AND 300),
     unit_title TEXT CHECK(unit_title IS NULL OR length(trim(unit_title)) BETWEEN 1 AND 200),
-    kind TEXT NOT NULL CHECK(kind IN ('project','task')),
     category_id TEXT NOT NULL REFERENCES categories(id),
     status TEXT NOT NULL CHECK(status IN ('investigate','planned','ongoing','paused','completed','discontinued')),
     release_year INTEGER CHECK(release_year IS NULL OR (typeof(release_year)='integer' AND release_year BETWEEN 1000 AND 9999)),
@@ -52,7 +47,7 @@ CREATE TABLE {table} (
     updated_at TEXT NOT NULL CHECK(updated_at >= created_at),
     deleted_at TEXT CHECK(deleted_at IS NULL OR (deleted_at >= created_at AND deleted_at <= updated_at)),
     legacy_history INTEGER NOT NULL DEFAULT 0 CHECK(legacy_history IN (0,1)),
-    {source_ongoing},
+    source_ongoing INTEGER NOT NULL DEFAULT 0 CHECK(source_ongoing IN (0,1)),
     CHECK((legacy_history = 1 AND investigated_on IS NULL AND planned_on IS NULL AND started_on IS NULL AND ended_on IS NULL) OR
           (investigated_on IS NOT NULL AND
            (status = 'investigate' OR planned_on IS NOT NULL) AND
@@ -66,17 +61,27 @@ CREATE TABLE {table} (
     CHECK(started_on IS NULL OR ended_on IS NULL OR started_on <= ended_on)
 )
 """
-WORKS_INDEXES = (
-    "CREATE INDEX works_status ON works(deleted_at, status)",
-    "CREATE INDEX works_category ON works(category_id)",
-    "CREATE INDEX works_kind ON works(kind)",
-    "CREATE INDEX works_updated ON works(updated_at)",
+TASKS_TABLE = f"""
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY NOT NULL,
+    title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND {TASK_TITLE_LIMIT}),
+    notes TEXT CHECK(notes IS NULL OR length(notes) <= 20000),
+    status TEXT NOT NULL DEFAULT 'ready' CHECK(status IN ('ready','done')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL CHECK(updated_at >= created_at),
+    deleted_at TEXT CHECK(deleted_at IS NULL OR (deleted_at >= created_at AND deleted_at <= updated_at))
 )
-WORK_COLUMNS = (
+"""
+EDITING_INDEXES = (
+    "CREATE INDEX projects_status ON projects(deleted_at, status)",
+    "CREATE INDEX projects_category ON projects(category_id)",
+    "CREATE INDEX projects_updated ON projects(updated_at)",
+    "CREATE INDEX tasks_status ON tasks(deleted_at, status, created_at)",
+)
+PROJECT_COLUMNS = (
     "id",
     "work_title",
     "unit_title",
-    "kind",
     "source_ongoing",
     "category_id",
     "status",
@@ -88,6 +93,7 @@ WORK_COLUMNS = (
     "deleted_at",
     "legacy_history",
 )
+TASK_COLUMNS = ("id", "title", "notes", "status", "created_at", "updated_at", "deleted_at")
 
 
 class WorkStore:
@@ -103,18 +109,21 @@ class WorkStore:
             if version == 0:
                 for statement in BASE_SCHEMA:
                     db.execute(statement)
-                db.execute(WORKS_TABLE.format(table="works", source_ongoing=SOURCE_ONGOING_COLUMN))
-                self._install_works_indexes_and_triggers(db)
                 self._install_revision_triggers(db, "categories")
-                db.execute("INSERT INTO categories VALUES ('uncategorized','Uncategorized','uncategorized')")
-            elif version in (1, 2):
-                if version == 1:
-                    db.execute(f"ALTER TABLE works ADD COLUMN {SOURCE_ONGOING_COLUMN}")
-                    db.execute("UPDATE works SET source_ongoing = 0")
-                self._remove_priority(db)
-            elif version != SCHEMA_VERSION:
+                db.execute(
+                    "INSERT INTO categories VALUES ('uncategorized','Uncategorized','uncategorized')"
+                )
+            elif version not in (1, 2, 3, SCHEMA_VERSION):
                 raise StorageError("Unsupported Work database version.")
             if version != SCHEMA_VERSION:
+                db.execute(PROJECTS_TABLE)
+                db.execute(TASKS_TABLE)
+                if version:
+                    self._split_works(db, version)
+                for statement in EDITING_INDEXES:
+                    db.execute(statement)
+                for table in ("projects", "tasks"):
+                    self._install_revision_triggers(db, table)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
         self._ready = True
 
@@ -126,24 +135,29 @@ class WorkStore:
                 "BEGIN UPDATE metadata SET revision = revision + 1; END"
             )
 
-    def _install_works_indexes_and_triggers(self, db: sqlite3.Connection) -> None:
-        for statement in WORKS_INDEXES:
-            db.execute(statement)
-        self._install_revision_triggers(db, "works")
-
-    def _remove_priority(self, db: sqlite3.Connection) -> None:
-        # Rebuild the table to remove both the column and its status constraint.
+    @staticmethod
+    def _split_works(db: sqlite3.Connection, version: int) -> None:
         sequence = db.execute("SELECT seq FROM sqlite_sequence WHERE name = 'works'").fetchone()
-        db.execute(WORKS_TABLE.format(table="works_new", source_ongoing=SOURCE_ONGOING_COLUMN))
-        columns = ", ".join(("sequence", *WORK_COLUMNS))
-        db.execute(f"INSERT INTO works_new ({columns}) SELECT {columns} FROM works")
-        db.execute("DROP TABLE works")
-        db.execute("ALTER TABLE works_new RENAME TO works")
-        # Keep the sequence high-water mark even if the highest row was deleted.
-        db.execute("DELETE FROM sqlite_sequence WHERE name = 'works'")
+        columns = ("sequence", *PROJECT_COLUMNS)
+        source_columns = ("0" if c == "source_ongoing" and version == 1 else c for c in columns)
+        db.execute(
+            f"INSERT INTO projects ({', '.join(columns)}) "
+            f"SELECT {', '.join(source_columns)} FROM works WHERE kind = 'project'"
+        )
+        db.execute(
+            """INSERT INTO tasks (id, title, notes, status, created_at, updated_at, deleted_at)
+               SELECT id, work_title || COALESCE(' — ' || unit_title, ''), notes,
+                      CASE WHEN status = 'completed' THEN 'done' ELSE 'ready' END,
+                      created_at, updated_at,
+                      CASE WHEN status = 'discontinued' THEN COALESCE(deleted_at, updated_at)
+                           ELSE deleted_at END
+               FROM works WHERE kind = 'task'"""
+        )
+        # Preserve the project insertion order and the previous sequence high-water mark.
+        db.execute("DELETE FROM sqlite_sequence WHERE name = 'projects'")
         if sequence is not None:
-            db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('works', ?)", sequence)
-        self._install_works_indexes_and_triggers(db)
+            db.execute("INSERT INTO sqlite_sequence (name, seq) VALUES ('projects', ?)", sequence)
+        db.execute("DROP TABLE works")
         db.execute("UPDATE metadata SET revision = revision + 1")
 
     @contextmanager
@@ -182,16 +196,16 @@ class WorkStore:
 
     @staticmethod
     def _stored(row: sqlite3.Row) -> StoredRecord:
-        value = {column: row[column] for column in WORK_COLUMNS if column not in DATE_FIELDS}
+        value = {column: row[column] for column in PROJECT_COLUMNS if column not in DATE_FIELDS}
         value["legacy_history"] = bool(value["legacy_history"])
         value["source_ongoing"] = bool(value["source_ongoing"])
         value["dates"] = {field: row[field] for field in DATE_FIELDS}
         return StoredRecord(value, record_etag(value))
 
     def _get(self, db: sqlite3.Connection, record_id: str) -> StoredRecord:
-        row = db.execute("SELECT * FROM works WHERE id = ?", (record_id,)).fetchone()
+        row = db.execute("SELECT * FROM projects WHERE id = ?", (record_id,)).fetchone()
         if row is None:
-            raise CatalogNotFound("This work does not exist.")
+            raise CatalogNotFound("This project does not exist.")
         return self._stored(row)
 
     def get(self, record_id: str) -> StoredRecord:
@@ -200,7 +214,7 @@ class WorkStore:
 
     @staticmethod
     def _values(record: dict[str, Any]) -> list[Any]:
-        return [record["dates"][c] if c in DATE_FIELDS else record[c] for c in WORK_COLUMNS]
+        return [record["dates"][c] if c in DATE_FIELDS else record[c] for c in PROJECT_COLUMNS]
 
     @staticmethod
     def _require_category(db: sqlite3.Connection, category_id: str) -> None:
@@ -212,7 +226,7 @@ class WorkStore:
         with self.connection(write=True) as db:
             self._require_category(db, record["category_id"])
             db.execute(
-                f"INSERT INTO works ({','.join(WORK_COLUMNS)}) VALUES ({','.join('?' for _ in WORK_COLUMNS)})",
+                f"INSERT INTO projects ({','.join(PROJECT_COLUMNS)}) VALUES ({','.join('?' for _ in PROJECT_COLUMNS)})",
                 self._values(record),
             )
             return self._get(db, record["id"])
@@ -227,13 +241,13 @@ class WorkStore:
             current = self._get(db, record_id)
             if current.etag != expected_etag:
                 raise CatalogConflict(
-                    "This work changed after it was opened. Reload before saving."
+                    "This project changed after it was opened. Reload before saving."
                 )
             updated = validate_work(operation(deepcopy(current.value)))
             self._require_category(db, updated["category_id"])
             if updated != current.value:
                 db.execute(
-                    f"UPDATE works SET {','.join(c + ' = ?' for c in WORK_COLUMNS)} WHERE id = ?",
+                    f"UPDATE projects SET {','.join(c + ' = ?' for c in PROJECT_COLUMNS)} WHERE id = ?",
                     [*self._values(updated), record_id],
                 )
             return self._get(db, record_id)
@@ -243,8 +257,8 @@ class WorkStore:
         return [
             dict(row) | {"etag": record_etag({"id": row["id"], "name": row["name"]})}
             for row in db.execute(
-                "SELECT c.id, c.name, COUNT(w.id) AS work_count FROM categories c "
-                "LEFT JOIN works w ON w.category_id = c.id GROUP BY c.id "
+                "SELECT c.id, c.name, COUNT(p.id) AS work_count FROM categories c "
+                "LEFT JOIN projects p ON p.category_id = c.id GROUP BY c.id "
                 "ORDER BY c.id <> 'uncategorized', c.name_key, c.id"
             )
         ]
@@ -271,10 +285,10 @@ class WorkStore:
                     raise CatalogConflict("This category changed. Reopen Categories before saving.")
             if delete:
                 for row in db.execute(
-                    "SELECT id,updated_at FROM works WHERE category_id = ?", (category_id,)
+                    "SELECT id,updated_at FROM projects WHERE category_id = ?", (category_id,)
                 ).fetchall():
                     db.execute(
-                        "UPDATE works SET category_id = ?, updated_at = ? WHERE id = ?",
+                        "UPDATE projects SET category_id = ?, updated_at = ? WHERE id = ?",
                         (UNCATEGORIZED, utc_timestamp(after=row["updated_at"]), row["id"]),
                     )
                 db.execute("DELETE FROM categories WHERE id = ?", (category_id,))
@@ -299,7 +313,6 @@ class WorkStore:
         allowed = {
             "status",
             "category",
-            "kind",
             "source_ongoing",
             "search",
             "sort",
@@ -308,63 +321,49 @@ class WorkStore:
             "page_size",
         }
         if set(query) - allowed:
-            raise InvalidRequest("Unknown Work filter.")
+            raise InvalidRequest("Unknown Project filter.")
         status = query.get("status", "all")
-        from .model import STATUSES
-
         if status not in (*STATUSES, "all", "trash"):
             raise InvalidRequest("Invalid status filter.")
-        clauses = ["w.deleted_at IS NOT NULL" if status == "trash" else "w.deleted_at IS NULL"]
+        clauses = ["p.deleted_at IS NOT NULL" if status == "trash" else "p.deleted_at IS NULL"]
         args: list[Any] = []
         if status not in {"all", "trash"}:
-            clauses.append("w.status = ?")
+            clauses.append("p.status = ?")
             args.append(status)
-        for key, column, values in (
-            ("category", "category_id", None),
-            ("kind", "kind", ("project", "task")),
-        ):
-            item = query.get(key, "all")
-            if item == "all":
-                continue
-            if values is not None and item not in values:
-                raise InvalidRequest(f"Invalid {key} filter.")
-            clauses.append(f"w.{column} = ?")
-            args.append(item)
+        category = query.get("category", "all")
+        if category != "all":
+            clauses.append("p.category_id = ?")
+            args.append(category)
         source_ongoing = query.get("source_ongoing", "all")
         if source_ongoing not in {"all", "true", "false"}:
             raise InvalidRequest("Invalid source_ongoing filter.")
         if source_ongoing != "all":
-            clauses.extend(["w.kind = 'project'", "w.source_ongoing = ?"])
+            clauses.append("p.source_ongoing = ?")
             args.append(1 if source_ongoing == "true" else 0)
         search = query.get("search", "").strip()
         if len(search) > 1000:
             raise InvalidRequest("Search is too long.")
         if search:
             clauses.append(
-                "instr(fold(w.work_title || ' ' || coalesce(w.unit_title,'') || ' ' || "
-                "coalesce(w.notes,'') || ' ' || c.name || ' ' || w.kind || ' ' || "
-                "coalesce(w.release_year,'')), ?) > 0"
+                "instr(fold(p.work_title || ' ' || coalesce(p.unit_title,'') || ' ' || "
+                "coalesce(p.notes,'') || ' ' || c.name || ' ' || "
+                "coalesce(p.release_year,'')), ?) > 0"
             )
             args.append(search.casefold())
         sort = query.get("sort", "journey")
         sorts = {
-            "journey": "w.sequence",
-            "title": "fold(w.work_title)",
-            "updated": "w.updated_at",
+            "journey": "p.sequence",
+            "title": "fold(p.work_title)",
+            "updated": "p.updated_at",
         }
         direction = query.get("direction", "desc")
         if sort not in sorts or direction not in {"asc", "desc"}:
-            raise InvalidRequest("Invalid Work sort.")
-        try:
-            page, page_size = int(query.get("page", "1")), int(query.get("page_size", "48"))
-        except ValueError as error:
-            raise InvalidRequest("Invalid page.") from error
-        if page < 1 or not 1 <= page_size <= 100:
-            raise InvalidRequest("Invalid page or page size.")
+            raise InvalidRequest("Invalid Project sort.")
+        page, page_size = self._page_parameters(query)
         where = " AND ".join(clauses)
         with self.connection() as db:
             total = db.execute(
-                "SELECT COUNT(*) FROM works w JOIN categories c ON c.id=w.category_id WHERE "
+                "SELECT COUNT(*) FROM projects p JOIN categories c ON c.id=p.category_id WHERE "
                 + where,
                 args,
             ).fetchone()[0]
@@ -372,13 +371,13 @@ class WorkStore:
             page = min(page, pages)
             order = sorts[sort] + " " + direction
             if sort == "title":
-                order += ", fold(coalesce(w.unit_title,'')) " + direction
+                order += ", fold(coalesce(p.unit_title,'')) " + direction
             rows = db.execute(
-                "SELECT w.* FROM works w JOIN categories c ON c.id=w.category_id WHERE "
+                "SELECT p.* FROM projects p JOIN categories c ON c.id=p.category_id WHERE "
                 + where
                 + " ORDER BY "
                 + order
-                + ", w.sequence "
+                + ", p.sequence "
                 + direction
                 + " LIMIT ? OFFSET ?",
                 [*args, page_size, (page - 1) * page_size],
@@ -387,13 +386,123 @@ class WorkStore:
                 row["bucket"]: row["n"]
                 for row in db.execute(
                     "SELECT CASE WHEN deleted_at IS NOT NULL THEN 'trash' ELSE status END AS bucket, "
-                    "COUNT(*) AS n FROM works GROUP BY bucket"
+                    "COUNT(*) AS n FROM projects GROUP BY bucket"
                 )
             }
             counts["all"] = sum(v for k, v in counts.items() if k != "trash")
             return {
                 "entries": [{"record": s.value, "etag": s.etag} for s in map(self._stored, rows)],
                 "categories": self.categories(db),
+                "counts": counts,
+                "total": total,
+                "page": page,
+                "pages": pages,
+                "page_size": page_size,
+                "catalog_revision": self.revision(db),
+            }
+
+    @staticmethod
+    def _page_parameters(query: dict[str, str]) -> tuple[int, int]:
+        try:
+            page, page_size = int(query.get("page", "1")), int(query.get("page_size", "48"))
+        except ValueError as error:
+            raise InvalidRequest("Invalid page.") from error
+        if page < 1 or not 1 <= page_size <= 100:
+            raise InvalidRequest("Invalid page or page size.")
+        return page, page_size
+
+    @staticmethod
+    def _stored_task(row: sqlite3.Row) -> StoredRecord:
+        value = dict(row)
+        return StoredRecord(value, record_etag(value))
+
+    def _get_task(self, db: sqlite3.Connection, task_id: str) -> StoredRecord:
+        row = db.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise CatalogNotFound("This task does not exist.")
+        return self._stored_task(row)
+
+    def get_task(self, task_id: str) -> StoredRecord:
+        with self.connection() as db:
+            return self._get_task(db, task_id)
+
+    def create_task(self, record: dict[str, Any]) -> StoredRecord:
+        with self.connection(write=True) as db:
+            columns = ", ".join(TASK_COLUMNS)
+            values = ", ".join(f":{column}" for column in TASK_COLUMNS)
+            db.execute(f"INSERT INTO tasks ({columns}) VALUES ({values})", record)
+            return self._get_task(db, record["id"])
+
+    def mutate_task(
+        self,
+        task_id: str,
+        expected_etag: str,
+        operation: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> StoredRecord:
+        with self.connection(write=True) as db:
+            current = self._get_task(db, task_id)
+            if current.etag != expected_etag:
+                raise CatalogConflict(
+                    "This task changed after it was opened. Reload before saving."
+                )
+            updated = operation(dict(current.value))
+            if updated != current.value:
+                db.execute(
+                    "UPDATE tasks SET title = :title, notes = :notes, status = :status, "
+                    "updated_at = :updated_at, deleted_at = :deleted_at WHERE id = :id",
+                    updated,
+                )
+            return self._get_task(db, task_id)
+
+    def task_catalog(self, query: dict[str, str]) -> dict[str, Any]:
+        if set(query) - {"status", "search", "sort", "direction", "page", "page_size"}:
+            raise InvalidRequest("Unknown Task filter.")
+        status = query.get("status", "ready")
+        if status not in (*TASK_STATUSES, "trash"):
+            raise InvalidRequest("Invalid Task status filter.")
+        clauses = (
+            ["deleted_at IS NOT NULL"]
+            if status == "trash"
+            else ["deleted_at IS NULL", "status = ?"]
+        )
+        args = [] if status == "trash" else [status]
+        search = query.get("search", "").strip()
+        if len(search) > 1000:
+            raise InvalidRequest("Search is too long.")
+        if search:
+            clauses.append("instr(fold(title || ' ' || coalesce(notes, '')), ?) > 0")
+            args.append(search.casefold())
+        sorts = {
+            "created": ("created_at", "id"),
+            "title": ("fold(title)", "created_at", "id"),
+            "updated": ("updated_at", "created_at", "id"),
+        }
+        sort = query.get("sort", "created")
+        direction = query.get("direction", "desc")
+        if sort not in sorts or direction not in {"asc", "desc"}:
+            raise InvalidRequest("Invalid Task sort.")
+        page, page_size = self._page_parameters(query)
+        where = " AND ".join(clauses)
+        order = ", ".join(f"{column} {direction}" for column in sorts[sort])
+        with self.connection() as db:
+            total = db.execute(f"SELECT COUNT(*) FROM tasks WHERE {where}", args).fetchone()[0]
+            pages = max(1, math.ceil(total / page_size))
+            page = min(page, pages)
+            rows = db.execute(
+                f"SELECT * FROM tasks WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                [*args, page_size, (page - 1) * page_size],
+            ).fetchall()
+            counts = {
+                row["bucket"]: row["n"]
+                for row in db.execute(
+                    "SELECT CASE WHEN deleted_at IS NOT NULL THEN 'trash' ELSE status END AS bucket, "
+                    "COUNT(*) AS n FROM tasks GROUP BY bucket"
+                )
+            }
+            return {
+                "entries": [
+                    {"record": s.value, "etag": s.etag} for s in map(self._stored_task, rows)
+                ],
                 "counts": counts,
                 "total": total,
                 "page": page,
@@ -414,9 +523,12 @@ class WorkStore:
                     dict(row)
                     for row in db.execute("SELECT id,name FROM categories ORDER BY name_key")
                 ],
-                "works": [
+                "projects": [
                     self._stored(row).value
-                    for row in db.execute("SELECT * FROM works ORDER BY sequence")
+                    for row in db.execute("SELECT * FROM projects ORDER BY sequence")
+                ],
+                "tasks": [
+                    dict(row) for row in db.execute("SELECT * FROM tasks ORDER BY created_at, id")
                 ],
             }
 

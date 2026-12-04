@@ -22,6 +22,7 @@ from .controller import ControllerOwnership
 from .process_lock import ProcessLock
 from .service import CatalogService
 from .storage import CatalogStore
+from .task_service import TaskService
 from .work_service import WorkService
 from .work_storage import WorkStore
 
@@ -31,6 +32,7 @@ STATIC_ROUTES = {
     "/index.html": "index.html",
     "/static/app.js": "app.js",
     "/static/work.js": "work.js",
+    "/static/task.js": "task.js",
     "/static/styles.css": "styles.css",
     "/manifest.webmanifest": "manifest.webmanifest",
     "/icon.svg": "icon.svg",
@@ -58,10 +60,14 @@ class PocketCatalogServer:
             self.service = CatalogService(self.store, self.controller, self.git_sync)
             self.work_store = WorkStore(work_path)
             self.work_service = WorkService(self.work_store)
+            self.task_service = TaskService(self.work_store)
             self.public_host = settings.public_host or _discover_lan_ipv4() or "127.0.0.1"
             allowed_hosts = {settings.host, self.public_host}
             self.api = CatalogAPI(
-                self.service, allowed_hosts=allowed_hosts, work_service=self.work_service
+                self.service,
+                allowed_hosts=allowed_hosts,
+                work_service=self.work_service,
+                task_service=self.task_service,
             )
             self._server = CatalogHTTPServer((settings.host, settings.port), self._handler())
         except BaseException:

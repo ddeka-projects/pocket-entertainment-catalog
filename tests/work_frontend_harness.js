@@ -2,9 +2,10 @@
 const mockNodes = new Map();
 function mockNode(selector) {
   if (!mockNodes.has(selector)) mockNodes.set(selector, {
-    innerHTML: "", textContent: "", value: "", hidden: false, dataset: {}, listeners: {},
+    innerHTML: "", textContent: "", value: "", hidden: false, dataset: {}, listeners: {}, children: [],
     classList: { add() {}, remove() {} },
-    setAttribute() {}, removeAttribute() {}, append() {}, remove() {}, focus() {},
+    setAttribute() {}, removeAttribute() {}, remove() {}, focus() {},
+    append(child) { this.children.push(child); },
     addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); },
     querySelector(s) { return mockNode(selector + " " + s); },
     querySelectorAll() { return []; },

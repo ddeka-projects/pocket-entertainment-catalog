@@ -41,7 +41,8 @@
 
     <nav class="profile-switcher" aria-label="Catalog profile">
       <a href="/?profile=journey" data-profile="journey">Journey</a>
-      <a href="/?profile=work" data-profile="work">Work</a>
+      <a href="/?profile=project" data-profile="project">Project</a>
+      <a href="/?profile=task" data-profile="task">Task</a>
     </nav>
 
     <main class="app-shell">
@@ -57,6 +58,17 @@
         </div>
       </section>
 
+      <form class="task-composer" id="task-composer" hidden>
+        <div class="task-compose-controls">
+          <input name="title" aria-label="Task title" placeholder="Add a task…" required maxlength="600" autocomplete="off" enterkeyhint="done">
+          <button class="primary-button" type="submit">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+            Add
+          </button>
+        </div>
+        <textarea name="notes" aria-label="Task notes (optional)" placeholder="Notes or link (optional)" maxlength="20000" rows="1"></textarea>
+      </form>
+
       <section class="catalog-controls" aria-label="Catalog filters">
         <label class="search-field" for="catalog-search">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -71,8 +83,7 @@
 
         <div class="work-controls" id="work-controls" hidden>
           <label class="field"><span>Category</span><select id="work-category"><option value="all">All categories</option></select></label>
-          <label class="field"><span>Kind</span><select id="work-kind"><option value="all">Projects &amp; tasks</option><option value="project">Projects</option><option value="task">Tasks</option></select></label>
-          <label class="field"><span>Source</span><select id="work-source"><option value="all">All source states</option><option value="true">Source Ongoing · Projects</option><option value="false">Source not ongoing · Projects</option></select></label>
+          <label class="field"><span>Source</span><select id="work-source"><option value="all">All source states</option><option value="true">Source Ongoing</option><option value="false">Source not ongoing</option></select></label>
           <button class="secondary-button" id="manage-categories" type="button">Categories</button>
         </div>
 
@@ -138,6 +149,7 @@
 
     </div>
     <script src="/static/work.js" defer></script>
+    <script src="/static/task.js" defer></script>
     <script src="/static/app.js" defer></script>
   </body>
 </html>

@@ -4,6 +4,7 @@
   check(pendingRequests[0].path === "/api/controller/claim", "Startup claims before reading data");
   mockRespond(pendingRequests[0], { token: "initial-token" });
   await flushMicrotasks();
+  check(isProject && !pendingRequests[1].path.includes("kind="), "The Work bookmark opens projects only");
   check(!pendingRequests[1].path.includes("priority="), "Work browsing omits the removed priority filter");
   mockRespond(pendingRequests[1], initial);
   await flushMicrotasks();
@@ -11,10 +12,10 @@
 
   // A slow earlier search must never replace a newer filter response.
   state.search = "old";
-  const older = loadWorkCatalog({ quiet: true });
+  const older = loadLocalCatalog({ quiet: true });
   const oldRequest = pendingRequests[pendingRequests.length - 1];
   state.search = "new";
-  const newer = loadWorkCatalog({ quiet: true });
+  const newer = loadLocalCatalog({ quiet: true });
   const newRequest = pendingRequests[pendingRequests.length - 1];
   check(newRequest.path.includes("search=new"), "Filters are sent to the server");
   mockRespond(newRequest, { ...initial, total: 7, catalog_revision: "3" });
@@ -82,36 +83,29 @@
   check(uncertainError.code === "save_uncertain" && uncertainError.message.includes("may already be saved"), "Connection loss does not imply the save failed");
   check(pendingRequests.length === beforeUncertain + 1, "Uncertain saves are never retried automatically");
 
-  const form = workFormTemplate(null);
+  const form = projectFormTemplate(null);
   check(form.includes('<select name="category_id" required>'), "Category selection uses existing options");
   check(!form.includes('name="rating"') && !form.includes('name="priority"'), "Investigate has no rating or priority");
   check(form.includes('name="source_ongoing" type="checkbox">'), "New projects default Source Ongoing to unchecked");
-  const legacyForm = workFormTemplate(null, { legacy: true });
+  const legacyForm = projectFormTemplate(null, { legacy: true });
   check(legacyForm.includes('data-legacy="true"') && legacyForm.includes('name="status"'), "Legacy creation explicitly selects an existing status");
   check(!legacyForm.includes('name="priority"') && !legacyForm.includes('type="date"'), "Legacy creation only needs a status for history");
-  check(form.includes('data-action="add-legacy-work"') && !form.includes('name="status"'), "Ordinary creation offers a separate legacy flow");
+  check(form.includes('data-action="add-legacy-project"') && !form.includes('name="status"'), "Ordinary creation offers a separate legacy flow");
 
-  const sourceProject = { id: "source-project", work_title: "Still releasing", kind: "project", category_id: "uncategorized",
-    status: "completed", source_ongoing: true, dates: Object.fromEntries(Object.keys(DATE_LABELS).map(f => [f, null])) };
-  check(workCardTemplate({ record: sourceProject }).includes('class="source-ongoing-badge">Source Ongoing'), "Enabled projects have a subtle card indicator");
-  check(!workCardTemplate({ record: { ...sourceProject, source_ongoing: false } }).includes("Source Ongoing"), "Unflagged projects omit the indicator");
-  check(!workCardTemplate({ record: { ...sourceProject, kind: "task" } }).includes("Source Ongoing"), "Tasks omit the source indicator");
+  const sourceProject = { id: "source-project", work_title: "Still releasing", category_id: "uncategorized",
+    status: "completed", source_ongoing: true, release_year: 2000,
+    dates: { investigated_on: "2020-01-01", planned_on: "2020-01-02", started_on: "2020-01-03", ended_on: "2020-01-04" } };
+  const projectCard = projectCardTemplate({ record: sourceProject });
+  check(!projectCard.includes("Source Ongoing") && !projectCard.includes("2000"), "Compact project cards leave metadata to the detail sheet");
+  check(projectCard.includes('datetime="2020-01-04"'), "Completed cards show the Ended milestone");
+  check(projectCardTemplate({ record: { ...sourceProject, status: "paused" } }).includes('datetime="2020-01-03"'), "Paused cards use the Started milestone");
   for (const status of ["completed", "discontinued"]) {
-    const terminalForm = workFormTemplate({ ...sourceProject, status });
+    const terminalForm = projectFormTemplate({ ...sourceProject, status });
     check(terminalForm.includes('name="source_ongoing" type="checkbox" checked>'), "Terminal projects keep an editable source checkbox");
-    renderWorkDetail({ record: { ...sourceProject, status }, etag: "source-version" });
+    renderProjectDetail({ record: { ...sourceProject, status }, etag: "source-version" });
     check(elements.sheetBody.innerHTML.includes("Source Ongoing") && elements.sheetBody.innerHTML.includes('data-action="edit"'), "Terminal details show Source Ongoing and allow editing");
   }
-  const taskForm = workFormTemplate({ ...sourceProject, kind: "task", source_ongoing: false });
-  check(taskForm.includes('source-field" hidden') && taskForm.includes('name="source_ongoing" type="checkbox" disabled>'), "Task forms hide and disable the source field");
-  const sourceField = { hidden: false };
-  const kindForm = { elements: { kind: { value: "task" }, source_ongoing: { checked: true, closest() { return sourceField; } } } };
-  const kindTarget = { form: kindForm, matches(selector) { return selector === '#entry-form [name=kind]'; } };
-  elements.sheetBody.listeners.change[0]({ target: kindTarget });
-  check(sourceField.hidden && kindForm.elements.source_ongoing.disabled && !kindForm.elements.source_ongoing.checked, "Changing kind to Task hides and clears the source flag");
-  kindForm.elements.kind.value = "project";
-  elements.sheetBody.listeners.change[0]({ target: kindTarget });
-  check(!sourceField.hidden && !kindForm.elements.source_ongoing.disabled && !kindForm.elements.source_ongoing.checked, "Changing back to Project starts with the flag off");
+  check(!form.includes('name="kind"'), "Project forms create projects directly");
 
   // Checkbox omission means false; checked values must be sent as JSON booleans.
   const originalFormData = globalThis.FormData;
@@ -126,7 +120,7 @@
     const editForm = mockNode("source-edit-form");
     editForm.dataset.legacy = "false";
     editForm.values = { ...sourceProject, source_ongoing: enabled ? "on" : null };
-    const submitted = submitWorkEntry(editForm);
+    const submitted = submitProjectEntry(editForm);
     const saveRequest = pendingRequests[pendingRequests.length - 1];
     const payload = JSON.parse(saveRequest.options.body);
     check(saveRequest.options.method === "PATCH" && saveRequest.path === "/api/work/entries/source-project", "Source changes use the normal detail endpoint");
@@ -141,7 +135,7 @@
 
   const dates = { investigated_on: "2020-01-01", planned_on: "2020-01-02", started_on: "2020-01-03", ended_on: "2020-01-04" };
   const completed = { record: { ...sourceProject, dates }, etag: "completed-version" };
-  renderWorkDetail(completed);
+  renderProjectDetail(completed);
   check(elements.sheetBody.innerHTML.includes('data-action="correct-history">Correct History'), "Work details offer Correct History");
   const historyForm = mockNode("work-history-form");
   historyForm.dataset.requireDates = "true";

@@ -17,6 +17,8 @@ The catalog screen has four layers:
 
 On a phone, details open as a bottom sheet. On a larger screen, the same sheet becomes a right-side panel, preserving a single interaction model across devices.
 
+Project uses shorter cards with the current lifecycle milestone. Task puts quick entry above the Ready, Done, and Trash lists. Each task row has separate tap targets for the title, status change, and Trash. The title opens the shared sheet for notes and record information. Done tasks can be reopened from their list or from the immediate Undo action.
+
 ## Browser control and server lifecycle
 
 One page controls the whole app, including browsing. The first page claims control; another page explicitly chooses **Take Control**. Each accepted claim gets a random server token. Every data request supplies `X-Page-Id` and `X-Controller-Token`. Unauthorized reads and writes are rejected; public assets and `/health` remain available for startup.
@@ -26,8 +28,8 @@ One page controls the whole app, including browsing. The first page claims contr
 - **ETag / `If-Match`** rejects stale record edits;
 - **cross-process file lock** serializes writers;
 - **disk digest check + atomic replace** detects external changes and prevents partial JSONL writes;
-- **SQLite transactions and snapshots** protect local Work records;
-- **lifetime process guards** reserve both Journey and Work paths for one running server, even across different ports.
+- **SQLite transactions and snapshots** protect project and task records.
+- **Lifetime process guards** reserve both database paths for one running server, even across different ports.
 
 The operating system releases server guards after normal exit or a crash. Scheduled startup uses console-free Python; foreground startup remains available for troubleshooting. Application and startup errors go to `logs/server.log`, rotating at 5 MiB with three backups.
 
@@ -35,9 +37,9 @@ Equivalent operating concerns use the same small modules as the sibling reposito
 
 ## Configuration and module roles
 
-`__main__.py` delegates to `app.py`, which configures logging, loads `Settings` through `load_settings(env_file=None, *, environ=None)`, and starts `server.py`. `api.py` handles HTTP policy and serialization; `service.py` and `work_service.py` coordinate domain operations; `storage.py` and `work_storage.py` preserve the independent Journey and Work stores. Browser assets live in `static/` and use `/static/` URLs.
+`__main__.py` delegates to `app.py`, which configures logging, loads `Settings` through `load_settings(env_file=None, *, environ=None)`, and starts `server.py`. `api.py` handles HTTP policy and serialization. `service.py`, `work_service.py`, and `task_service.py` coordinate the three profiles. `storage.py` handles Journey's JSONL, and `work_storage.py` handles the editing database. Browser assets live in `static/` and use `/static/` URLs.
 
-The current settings are in [`.env.example`](../.env.example), using the `POCKET_ENTERTAINMENT_CATALOG_` prefix. `.env` values are literal UTF-8, with an optional BOM and matching quotes; real environment values override the file. Duplicate assignments and malformed quoting are rejected. Relative data paths start at the repository root, independent of the launcher's current directory. Journey and Work cannot point to the same file.
+The current settings use the `POCKET_ENTERTAINMENT_CATALOG_` prefix. `.env` values are literal UTF-8, with an optional BOM and matching quotes. Real environment values override the file. Duplicate assignments and malformed quoting are rejected. Relative data paths start at the repository root, independent of the launcher's current directory. Journey and the editing database use separate files. [Configuration example](../.env.example)
 
 `/health` returns the package name and current process identity. Installation and restart scripts require a fresh instance, preventing an old or unrelated listener from being accepted as a successful restart.
 

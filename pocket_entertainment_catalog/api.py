@@ -58,9 +58,11 @@ class CatalogAPI:
         *,
         allowed_hosts: set[str] | None = None,
         work_service=None,
+        task_service=None,
     ) -> None:
         self.service = service
         self.work_service = work_service
+        self.task_service = task_service
         self._allowed_hosts = {
             host.casefold().rstrip(".") for host in (allowed_hosts or set()) if host
         }
@@ -105,6 +107,8 @@ class CatalogAPI:
     def _dispatch(self, method, segments, query, headers, body) -> APIResponse:
         if segments[:2] == ["api", "work"] and self.work_service is not None:
             return self._work_route(method, segments[2:], query, headers, body)
+        if segments[:2] == ["api", "tasks"] and self.task_service is not None:
+            return self._task_route(method, segments[2:], query, headers, body)
 
         if method == "GET" and segments == ["api", "state"]:
             return self._json(200, self.service.catalog_state())
@@ -177,10 +181,7 @@ class CatalogAPI:
     def _work_route(self, method, segments, query, headers, body) -> APIResponse:
         work = self.work_service
         if method == "GET" and segments == ["catalog"]:
-            values = parse_qs(query, keep_blank_values=True)
-            if any(len(v) != 1 for v in values.values()):
-                raise RequestError("Work filters must not be repeated.")
-            return self._json(200, work.catalog({k: v[0] for k, v in values.items()}))
+            return self._json(200, work.catalog(self._catalog_query(query)))
         if method == "GET" and segments == ["state"]:
             return self._json(200, work.store.state())
         if method == "GET" and segments == ["categories"]:
@@ -266,6 +267,36 @@ class CatalogAPI:
                     200, operation(record_id, self._json_body(headers, body), expected_etag=etag)
                 )
         return self._error(404, "not_found", "The requested Work route does not exist.")
+
+    def _task_route(self, method, segments, query, headers, body) -> APIResponse:
+        task = self.task_service
+        if method == "GET" and segments == ["catalog"]:
+            return self._json(200, task.catalog(self._catalog_query(query)))
+        if method == "GET" and len(segments) == 1:
+            return self._json(200, task.entry(segments[0]))
+        if method == "POST" and not segments:
+            return self._json(201, task.create(self._json_body(headers, body)))
+        if len(segments) == 1 and method in {"PATCH", "DELETE"}:
+            etag = self._required_header(headers, "If-Match")
+            if method == "PATCH":
+                payload = self._json_body(headers, body)
+                return self._json(200, task.update(segments[0], payload, expected_etag=etag))
+            if body:
+                raise RequestError("DELETE request must not contain a body.")
+            return self._json(200, task.delete(segments[0], expected_etag=etag))
+        if method == "POST" and len(segments) == 2 and segments[1] == "restore":
+            etag = self._required_header(headers, "If-Match")
+            if self._json_body(headers, body):
+                raise RequestError("Restore request body must be empty.")
+            return self._json(200, task.restore(segments[0], expected_etag=etag))
+        return self._error(404, "not_found", "The requested Task route does not exist.")
+
+    @staticmethod
+    def _catalog_query(query: str) -> dict[str, str]:
+        values = parse_qs(query, keep_blank_values=True)
+        if any(len(v) != 1 for v in values.values()):
+            raise RequestError("Catalog filters must not be repeated.")
+        return {k: v[0] for k, v in values.items()}
 
     def validate_peer(self, client_address: str) -> None:
         try:

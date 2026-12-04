@@ -2,31 +2,31 @@
 
 A small, self-hosted catalog for tracking entertainment as journey units: a season, a movie, a game, a manga series, or any other continuous segment that makes sense at the time.
 
-Use the **Journey** profile to track watching, reading, and gaming, and the **Work** profile to plan and track personal editing projects and tasks. Switch profiles using the tabs below the header. Both use the same mobile-friendly cards and editing sheets, with independent records and progress.
+Switch between **Journey** for watching, reading, and gaming, **Project** for editing projects, and **Task** for quick edits and clips.
 
-Journey's database is [`data/catalog.jsonl`](data/catalog.jsonl), with automatic Git synchronization. Work uses a separate local SQLite database, created automatically on first startup. The application uses Python 3.11 or newer and only the standard library. Windows setup creates a repository-local `.venv`, matching the sibling apps.
+Journey's database is [`data/catalog.jsonl`](data/catalog.jsonl), with automatic Git synchronization. Project and Task share a local SQLite database, created automatically on first startup. The application uses Python 3.11 or newer and only the standard library. Windows setup creates a repository-local `.venv`, matching the sibling apps.
 
-## Work profile
+## Project
 
-Open **Work** to add a project or task. Only the reserved **Uncategorized** category exists initially; no sample works or media categories are seeded. A work has a required work title and an optional unit title, so a season, trailer, or individual creator video can be grouped under its broader title or account. Repeated editing efforts can share titles and units; each gets a distinct, stable title-slug-plus-ULID ID.
+Open **Add project** to give an editing project a work title, an optional unit title, and a category. Projects begin in Investigate and move through `Investigate → Planned → Ongoing ⇄ Paused → Completed / Discontinued`. Resume a paused project before finishing it. Project cards show the category, title, optional unit, status, and the current milestone date when known. Paused projects show the Started date.
 
-Works follow `Investigate → Planned → Ongoing ⇄ Paused → Completed / Discontinued`. A paused work must resume before finishing. Works have optional release years and notes, without ratings.
+Project details include notes, release year, and **Source Ongoing** for projects whose source material is still being released. The **Source** filter uses that flag in every lifecycle status. Use **Categories** to create, rename, or delete categories. Deleting a category moves its projects, including Trash, to **Uncategorized**.
 
-For a project whose manga, anime, or other source material is still being released, enable **Source Ongoing** in **Add work** or **Edit details**. It defaults to off and remains editable in every status, including Completed and Discontinued. Enabled projects show a subtle card indicator. The **Source** filter finds projects with or without the flag alongside the other Work filters. Changing a project to a task clears the flag.
+Use **Correct History** to correct a project's status and dates together. Saving clears milestones after the selected status. For historical work, choose **Add project → Add legacy project** and select its existing status. You can fill the milestone dates later in **Correct History**.
 
-Use **Categories** to create, rename, or delete categories. Names are unique after Unicode, whitespace, and case normalization. Work forms only select existing categories. Uncategorized is the default and cannot be renamed or deleted. Deleting another category atomically moves its works, including Trash, to Uncategorized.
+## Task
 
-Lifecycle dates use Journey's chronology and backdating confirmation rules. Open **Correct History** from a work's details to correct its status and dates together. Saving clears milestones after the selected status.
+Type a title and optional notes or link at the top of **Task**. Press Enter in the title field or tap **Add** to save it to **Ready**. Tap the checkmark to mark it **Done**, or tap **Undo** in the confirmation to bring it back. You can also reopen it at any time from **Done**.
 
-To enter historical work yourself, open **Add work → Adding old work? Add legacy work** and select its existing status. All four lifecycle dates are saved as unknown, with the record explicitly marked as legacy. You can fill dates later using **Correct History**. Ordinary new works start in Investigate with today's date. Both kinds of records use the same sequential transition buttons. Bulk spreadsheet import is not provided.
+Tap the task title for notes, links, editing, and record information. Tap the bin to send the task to **Trash**. Restoring it returns it to its previous status. Sort by **Work Order** (creation time), **Title**, or **Last Updated**. Task status changes use the ordinary update timestamp. Project **Work Order** follows the project's insertion sequence.
 
-Work searches, filters (status, category, kind, source), sorting, and 48-record pagination run on the server. Work shares the single controlling page and stale-record safeguards with Journey.
+## Local editing data
 
-Work data lives in `data/editing.sqlite3` by default and is excluded from Git. It never creates catalog commits or pushes. Open the **Local storage** button in the header for **Download backup**, which produces a consistent SQLite snapshot, or **Export JSON**, which downloads all categories and works, including Trash. The first successful write each local day also creates a snapshot under `data/work-backups/`, retaining the latest seven daily snapshots for that database. Backup failures are logged separately from successful primary saves. These files are local: include them in your computer's backup plan.
+Project and Task data lives in `data/editing.sqlite3` by default. **Local storage** offers a SQLite backup and a JSON export with both profiles, categories, and Trash. The first successful write each local day creates a snapshot under `data/work-backups/`, retaining the latest seven. Backup failures are logged separately from saves.
 
-On startup, existing Work databases upgrade automatically to schema version 3, which removes High/Low priority and preserves the rest of each record.
+On startup, the database upgrades to version 4 and splits existing works into projects and tasks. Task notes and IDs carry over. A former task unit is appended to its title. Task category assignments and milestone dates are discarded.
 
-To restore a downloaded SQLite backup, stop the server, copy the backup over the configured Work database, and restart. Keep a copy of the database you are replacing. See [the Work data contract](docs/work-profile.md) for storage and API details.
+To restore a SQLite backup, stop the server, replace the configured editing database with the backup, and restart. Keep a copy of the database you are replacing. [Editing data contract](docs/work-profile.md)
 
 ## First-time Windows setup
 
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\remove-startup-task.ps1
 powershell -ExecutionPolicy Bypass -File .\scripts\remove-startup-task.ps1 -RemoveFirewall
 ```
 
-Removal leaves firewall rules unless `-RemoveFirewall` is supplied. It keeps `.env`, `.venv`, logs, and all Journey and Work data.
+Removal leaves firewall rules unless `-RemoveFirewall` is supplied. It keeps `.env`, `.venv`, logs, and catalog data.
 
 Logs, including startup failures, go to `logs\server.log` beside the code. The file rotates at 5 MiB with three backups. If the PC URL fails, check this log, `.env`, task state, and whether another server already uses the data. If only phone access fails, check the active LAN address, network profile, and firewall rule.
 
@@ -93,9 +93,9 @@ Logs, including startup failures, go to `logs\server.log` beside the code. The f
 
 ## One controlling page
 
-The first page opened claims control before any catalog or Work data loads. Another tab or device shows **Take Control** and cannot browse or change data until you select it. Taking control revokes the previous page's requests; that page shows the same gate when it next contacts the server. A save already in progress finishes before control transfers.
+The first page opened claims control before catalog data loads. Another tab or device shows **Take Control** and cannot browse or change data until you select it. Taking control revokes the previous page's requests; that page shows the same gate when it next contacts the server. A save already in progress finishes before control transfers.
 
-There are no ownership heartbeats, timeouts, or polling. Closing an editing sheet or the Home Screen app keeps control; there is no manual release button. Refreshing creates a new page, so you may need to take control again. Switching Journey/Work through the profile tabs releases the old page first. Restarting the server clears ownership.
+There are no ownership heartbeats, timeouts, or polling. Closing an editing sheet or the Home Screen app keeps control; there is no manual release button. Refreshing creates a new page, so you may need to take control again. Switching profiles releases the old page first. Restarting the server clears ownership.
 
 If a connection drops during a save, the app reports that confirmation was lost and asks you to check the catalog before repeating it. Saves are never automatically retried.
 
@@ -149,4 +149,4 @@ Tests cover configuration, explicit ownership, safe storage, Work backups, front
 
 Portable PowerShell tests exercise the real scripts with disposable OS adapters. They skip automatically if PowerShell is unavailable; `POCKET_TEST_POWERSHELL` can point to an installed executable. These checks do not register real tasks or change firewall rules. Actual Windows logon, console-free startup, UAC, firewall behavior, and phone access still require testing on the intended PC and device.
 
-The architecture and UI rationale are in [docs/design.md](docs/design.md), the Journey JSONL contract is in [docs/data-model.md](docs/data-model.md), and local Work storage is in [docs/work-profile.md](docs/work-profile.md).
+See [the application design](docs/design.md), [the Journey JSONL contract](docs/data-model.md), and [the editing data contract](docs/work-profile.md).

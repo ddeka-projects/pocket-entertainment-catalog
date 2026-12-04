@@ -13,18 +13,31 @@ JSC = Path("/System/Library/Frameworks/JavaScriptCore.framework/Versions/A/Helpe
 
 class FrontendTests(unittest.TestCase):
     def test_work_requests_keep_versions_and_editor_ownership_ordered(self):
+        self.check_profile("work", "work_frontend_checks.js")
+
+    def test_task_quick_add_details_and_undo(self):
+        self.check_profile("task", "task_frontend_checks.js")
+
+    def check_profile(self, profile, checks):
         runtime = shutil.which("node") or (str(JSC) if JSC.exists() else None)
         if runtime is None:
             self.skipTest("Node.js or JavaScriptCore is needed for frontend checks.")
         parts = [
-            ROOT / "tests" / "work_frontend_harness.js",
             ROOT / "pocket_entertainment_catalog" / "static" / "work.js",
+            ROOT / "pocket_entertainment_catalog" / "static" / "task.js",
             ROOT / "pocket_entertainment_catalog" / "static" / "app.js",
-            ROOT / "tests" / "work_frontend_checks.js",
+            ROOT / "tests" / checks,
         ]
+        harness = (ROOT / "tests" / "work_frontend_harness.js").read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as directory:
             script = Path(directory) / "checks.js"
-            script.write_text("\n".join(path.read_text() for path in parts), encoding="utf-8")
+            script.write_text(
+                "\n".join(
+                    [harness, f'window.location.search = "?profile={profile}";']
+                    + [path.read_text(encoding="utf-8") for path in parts]
+                ),
+                encoding="utf-8",
+            )
             result = subprocess.run(
                 [runtime, str(script)], capture_output=True, text=True, timeout=15
             )

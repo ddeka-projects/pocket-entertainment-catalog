@@ -85,6 +85,8 @@ class HTTPApplicationTests(unittest.TestCase):
         status, html = self.call("/")
         self.assertEqual(200, status)
         self.assertIn("Entertainment Catalog", html)
+        self.assertIn('href="/?profile=project"', html)
+        self.assertIn('href="/?profile=task"', html)
 
         status, payload = self.call("/api/catalog?deleted=include")
         self.assertEqual(200, status)
@@ -207,7 +209,7 @@ class HTTPApplicationTests(unittest.TestCase):
         self.assertEqual([], data["entries"])
         self.assertEqual("Uncategorized", data["categories"][0]["name"])
         before = self.server.store.path.read_bytes()
-        payload = {"work_title": "Kaleido Star", "kind": "project", "category_id": "uncategorized"}
+        payload = {"work_title": "Kaleido Star", "category_id": "uncategorized"}
         self.assertEqual(
             423, self.call("/api/work/entries", method="POST", payload=payload, headers={})[0]
         )
@@ -283,7 +285,6 @@ class HTTPApplicationTests(unittest.TestCase):
         for terminal in ("completed", "discontinued"):
             payload = {
                 "work_title": "Still releasing",
-                "kind": "project",
                 "category_id": "uncategorized",
                 "status": terminal,
                 "source_ongoing": True,
@@ -330,27 +331,67 @@ class HTTPApplicationTests(unittest.TestCase):
                     headers={"If-Match": entry["etag"]},
                 )[0],
             )
-            status, filtered = self.call(
-                f"/api/work/catalog?source_ongoing=true&status={terminal}&kind=project"
-            )
+            status, filtered = self.call(f"/api/work/catalog?source_ongoing=true&status={terminal}")
             self.assertEqual(200, status)
             self.assertEqual([entry], filtered["entries"])
-        task = {"work_title": "Task", "kind": "task", "category_id": "uncategorized"}
+        task = {"title": "Task"}
         self.assertEqual(
             400,
-            self.call("/api/work/entries", method="POST", payload=task | {"source_ongoing": True})[
-                0
-            ],
+            self.call("/api/tasks", method="POST", payload=task | {"source_ongoing": True})[0],
         )
-        status, created = self.call("/api/work/entries", method="POST", payload=task)
+        status, created = self.call("/api/tasks", method="POST", payload=task)
         self.assertEqual(201, status)
-        self.assertIs(False, created["entry"]["record"]["source_ongoing"])
+        self.assertNotIn("source_ongoing", created["entry"]["record"])
         self.assertEqual([], self.call("/api/work/catalog?source_ongoing=false")[1]["entries"])
         exported = self.call("/api/work/export")[1]
-        self.assertEqual(3, exported["schema_version"])
+        self.assertEqual(4, exported["schema_version"])
         self.assertEqual(
-            [True, True, False], [record["source_ongoing"] for record in exported["works"]]
+            [True, True], [record["source_ongoing"] for record in exported["projects"]]
         )
+        self.assertEqual([created["entry"]["record"]], exported["tasks"])
+
+    def test_task_actions_share_control_and_keep_ready_done_and_trash_separate(self):
+        self.assertEqual(200, self.call("/static/task.js")[0])
+        self.assertEqual(423, self.call("/api/tasks/catalog", headers={})[0])
+        self.assertEqual(400, self.call("/api/tasks/catalog?status=ready&status=done")[0])
+        status, created = self.call(
+            "/api/tasks", method="POST", payload={"title": "Clip trailer", "notes": "Keep link"}
+        )
+        self.assertEqual(201, status)
+        entry = created["entry"]
+        self.assertEqual("ready", entry["record"]["status"])
+        route = "/api/tasks/" + entry["record"]["id"]
+        headers = self.owner_headers | {"If-Match": entry["etag"]}
+        done = {"status": "done"}
+        self.assertEqual(
+            423,
+            self.call(route, method="PATCH", payload=done, headers={"If-Match": entry["etag"]})[0],
+        )
+        status, completed = self.call(route, method="PATCH", payload=done, headers=headers)
+        self.assertEqual(200, status)
+        self.assertEqual([], self.call("/api/tasks/catalog")[1]["entries"])
+        self.assertEqual(
+            [completed["entry"]], self.call("/api/tasks/catalog?status=done")[1]["entries"]
+        )
+        ready = {"status": "ready"}
+        self.assertEqual(412, self.call(route, method="PATCH", payload=ready, headers=headers)[0])
+        headers["If-Match"] = completed["entry"]["etag"]
+        status, reopened = self.call(route, method="PATCH", payload=ready, headers=headers)
+        self.assertEqual(200, status)
+        self.assertEqual("ready", reopened["entry"]["record"]["status"])
+        headers["If-Match"] = reopened["entry"]["etag"]
+        status, trashed = self.call(route, method="DELETE", headers=headers)
+        self.assertEqual(200, status)
+        self.assertEqual(
+            [trashed["entry"]], self.call("/api/tasks/catalog?status=trash")[1]["entries"]
+        )
+        headers["If-Match"] = trashed["entry"]["etag"]
+        status, restored = self.call(route + "/restore", method="POST", payload={}, headers=headers)
+        self.assertEqual(200, status)
+        self.assertEqual("ready", restored["entry"]["record"]["status"])
+        self.assertEqual("Keep link", restored["entry"]["record"]["notes"])
+        self.assertEqual((200, restored), self.call(route))
+        self.assertEqual([], self.call("/api/work/catalog")[1]["entries"])
 
     def test_work_requests_share_the_origin_checks_and_filter_validation(self):
         headers = self.work_owner() | {"Origin": "http://untrusted.example"}
@@ -374,13 +415,13 @@ class HTTPApplicationTests(unittest.TestCase):
             self.assertTrue(response.read().startswith(b"SQLite format 3\0"))
         status, exported = self.call("/api/work/export")
         self.assertEqual(200, status)
-        self.assertEqual(3, exported["schema_version"])
-        self.assertEqual([], exported["works"])
+        self.assertEqual(4, exported["schema_version"])
+        self.assertEqual([], exported["projects"])
+        self.assertEqual([], exported["tasks"])
 
     def test_explicit_legacy_route_requires_ownership_and_keeps_normal_creation_strict(self):
         payload = {
             "work_title": "Historical anime",
-            "kind": "project",
             "category_id": "uncategorized",
             "status": "completed",
         }
