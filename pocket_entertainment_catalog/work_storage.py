@@ -325,15 +325,13 @@ class WorkStore:
         status = query.get("status", "all")
         if status not in (*STATUSES, "all", "trash"):
             raise InvalidRequest("Invalid status filter.")
-        clauses = ["p.deleted_at IS NOT NULL" if status == "trash" else "p.deleted_at IS NULL"]
+        clauses = []
         args: list[Any] = []
-        if status not in {"all", "trash"}:
-            clauses.append("p.status = ?")
-            args.append(status)
         category = query.get("category", "all")
         if category != "all":
-            clauses.append("p.category_id = ?")
-            args.append(category)
+            categories = list(dict.fromkeys(category.split(",")))
+            clauses.append(f"p.category_id IN ({','.join('?' for _ in categories)})")
+            args.extend(categories)
         source_ongoing = query.get("source_ongoing", "all")
         if source_ongoing not in {"all", "true", "false"}:
             raise InvalidRequest("Invalid source_ongoing filter.")
@@ -360,36 +358,39 @@ class WorkStore:
         if sort not in sorts or direction not in {"asc", "desc"}:
             raise InvalidRequest("Invalid Project sort.")
         page, page_size = self._page_parameters(query)
-        where = " AND ".join(clauses)
+        filtered = "FROM projects p JOIN categories c ON c.id = p.category_id WHERE "
+        filtered += " AND ".join(clauses) or "1"
         with self.connection() as db:
-            total = db.execute(
-                "SELECT COUNT(*) FROM projects p JOIN categories c ON c.id=p.category_id WHERE "
-                + where,
-                args,
-            ).fetchone()[0]
+            counts = {
+                row["bucket"]: row["n"]
+                for row in db.execute(
+                    "SELECT CASE WHEN p.deleted_at IS NOT NULL THEN 'trash' ELSE p.status END AS bucket, "
+                    f"COUNT(*) AS n {filtered} GROUP BY bucket",
+                    args,
+                )
+            }
+            counts["all"] = sum(n for bucket, n in counts.items() if bucket != "trash")
+            total = counts.get(status, 0)
             pages = max(1, math.ceil(total / page_size))
             page = min(page, pages)
+            if status == "trash":
+                filtered += " AND p.deleted_at IS NOT NULL"
+            else:
+                filtered += " AND p.deleted_at IS NULL"
+            if status not in {"all", "trash"}:
+                filtered += " AND p.status = ?"
+                args.append(status)
             order = sorts[sort] + " " + direction
             if sort == "title":
                 order += ", fold(coalesce(p.unit_title,'')) " + direction
             rows = db.execute(
-                "SELECT p.* FROM projects p JOIN categories c ON c.id=p.category_id WHERE "
-                + where
-                + " ORDER BY "
+                f"SELECT p.* {filtered} ORDER BY "
                 + order
                 + ", p.sequence "
                 + direction
                 + " LIMIT ? OFFSET ?",
                 [*args, page_size, (page - 1) * page_size],
             ).fetchall()
-            counts = {
-                row["bucket"]: row["n"]
-                for row in db.execute(
-                    "SELECT CASE WHEN deleted_at IS NOT NULL THEN 'trash' ELSE status END AS bucket, "
-                    "COUNT(*) AS n FROM projects GROUP BY bucket"
-                )
-            }
-            counts["all"] = sum(v for k, v in counts.items() if k != "trash")
             return {
                 "entries": [{"record": s.value, "etag": s.etag} for s in map(self._stored, rows)],
                 "categories": self.categories(db),

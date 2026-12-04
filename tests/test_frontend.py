@@ -18,6 +18,9 @@ class FrontendTests(unittest.TestCase):
     def test_task_quick_add_details_and_undo(self):
         self.check_profile("task", "task_frontend_checks.js")
 
+    def test_journey_filters_multiple_media_and_counts_search_matches(self):
+        self.check_profile("journey", "journey_frontend_checks.js")
+
     def check_profile(self, profile, checks):
         runtime = shutil.which("node") or (str(JSC) if JSC.exists() else None)
         if runtime is None:

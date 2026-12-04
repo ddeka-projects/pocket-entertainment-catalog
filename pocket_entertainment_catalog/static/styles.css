@@ -17,7 +17,6 @@
   --warning: #e8b86a;
   --radius-sm: 12px;
   --radius-md: 18px;
-  --radius-lg: 26px;
   --shadow: 0 28px 80px rgba(0, 0, 0, 0.44);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -171,10 +170,12 @@ a:focus-visible {
   text-decoration: none;
 }
 .profile-switcher a[aria-current="page"] { color: var(--accent-ink); background: var(--accent); }
-.work-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; margin: 16px 0; }
+.work-controls { display: grid; gap: 8px; margin-top: 6px; }
 .work-controls[hidden], .pagination[hidden], .media-filters[hidden] { display: none; }
-.work-controls .field { flex: 1 1 140px; min-width: 0; }
-.work-controls select { max-width: 100%; }
+.work-controls > div { min-width: 0; }
+.filter-heading { display: flex; align-items: center; justify-content: space-between; color: var(--muted-strong); font-size: 0.75rem; font-weight: 700; }
+.filter-heading .text-button { min-height: 36px; padding: 6px 4px; font-size: inherit; }
+.work-controls .filter-row { margin-top: 3px; }
 .project-profile .field select,
 .task-profile .sort-control select {
   appearance: none;
@@ -233,92 +234,6 @@ a:focus-visible {
   width: min(1180px, 100%);
   margin: 0 auto;
   padding: clamp(20px, 4vw, 48px) clamp(16px, 4vw, 44px) calc(118px + var(--safe-bottom));
-}
-
-.hero {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 178px;
-  margin-bottom: 32px;
-  padding: clamp(24px, 5vw, 48px);
-  overflow: hidden;
-  border: 1px solid rgba(232, 184, 106, 0.15);
-  border-radius: var(--radius-lg);
-  background:
-    linear-gradient(120deg, rgba(232, 184, 106, 0.09), transparent 45%),
-    linear-gradient(150deg, #191d23, #11151a);
-}
-
-.hero::before,
-.hero::after {
-  position: absolute;
-  border: 1px solid rgba(232, 184, 106, 0.11);
-  border-radius: 50%;
-  content: "";
-}
-
-.hero::before {
-  width: 270px;
-  height: 270px;
-  right: -82px;
-  top: -130px;
-}
-
-.hero::after {
-  width: 180px;
-  height: 180px;
-  right: -15px;
-  bottom: -122px;
-}
-
-.hero-copy {
-  position: relative;
-  z-index: 1;
-  max-width: 650px;
-}
-
-.hero h2 {
-  margin: 8px 0 7px;
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: clamp(2rem, 7vw, 4.25rem);
-  font-weight: 500;
-  letter-spacing: -0.055em;
-  line-height: 0.98;
-}
-
-.hero-copy > p:last-child {
-  margin: 12px 0 0;
-  color: var(--muted);
-  font-size: clamp(0.9rem, 2vw, 1rem);
-}
-
-.hero-orbit {
-  position: relative;
-  z-index: 1;
-  display: grid;
-  flex: 0 0 auto;
-  width: 108px;
-  height: 108px;
-  place-content: center;
-  border: 1px solid rgba(232, 184, 106, 0.28);
-  border-radius: 50%;
-  text-align: center;
-}
-
-.orbit-number {
-  font-family: Georgia, "Times New Roman", serif;
-  font-size: 2.25rem;
-  line-height: 0.95;
-}
-
-.orbit-label {
-  margin-top: 5px;
-  color: var(--muted);
-  font-size: 0.65rem;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 
 .catalog-controls {
@@ -499,7 +414,7 @@ a:focus-visible {
 .entry-card {
   position: relative;
   display: flex;
-  min-height: 174px;
+  min-height: 108px;
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -543,7 +458,7 @@ a:focus-visible {
   flex: 1;
   flex-direction: column;
   min-width: 0;
-  padding: 18px 18px 16px;
+  padding: 12px 14px;
 }
 
 .card-topline,
@@ -553,12 +468,6 @@ a:focus-visible {
   justify-content: space-between;
   gap: 10px;
 }
-
-.project-profile .entry-card { min-height: 108px; }
-.project-profile .card-content { padding: 12px 14px; }
-.project-profile .entry-card h2 { margin-top: 9px; }
-.project-profile .unit-title { margin-top: 4px; }
-.project-profile .card-footer { padding-top: 9px; }
 
 .media-label {
   overflow: hidden;
@@ -591,7 +500,7 @@ a:focus-visible {
 
 .entry-card h2 {
   display: -webkit-box;
-  margin: 18px 0 0;
+  margin: 9px 0 0;
   overflow: hidden;
   font-family: Georgia, "Times New Roman", serif;
   font-size: 1.25rem;
@@ -604,7 +513,7 @@ a:focus-visible {
 
 .unit-title {
   overflow: hidden;
-  margin: 7px 0 0;
+  margin: 4px 0 0;
   color: var(--muted);
   font-size: 0.78rem;
   line-height: 1.35;
@@ -614,7 +523,7 @@ a:focus-visible {
 
 .card-footer {
   margin-top: auto;
-  padding-top: 18px;
+  padding-top: 9px;
   color: #858990;
   font-size: 0.7rem;
 }
@@ -1053,7 +962,6 @@ a:focus-visible {
 }
 .toast-with-action button:hover { background: rgba(232, 184, 106, 0.1); }
 
-.task-profile .hero,
 .task-profile .add-button,
 .task-profile .sort-control > label,
 .task-profile .empty-symbol,
@@ -1215,14 +1123,6 @@ body.sheet-open { overflow: hidden; }
   .brand-mark { width: 34px; height: 34px; }
   .sync-pill { padding-inline: 9px; }
   .app-shell { padding-top: 18px; }
-  .hero { min-height: 148px; margin-bottom: 23px; padding: 23px 21px; }
-  .hero-copy { max-width: calc(100% - 82px); }
-  .hero-orbit { width: 76px; height: 76px; }
-  .orbit-number { font-size: 1.7rem; }
-  .orbit-label { font-size: 0.52rem; }
-  .entry-card { min-height: 154px; }
-  .card-content { padding: 16px 16px 14px; }
-  .entry-card h2 { margin-top: 14px; }
   .add-button { right: 17px; bottom: calc(17px + var(--safe-bottom)); }
   .sheet { width: 100%; max-height: 94vh; border-radius: 24px 24px 0 0; }
   .sheet-handle { display: block; width: 42px; height: 4px; margin: 8px auto 0; border-radius: 99px; background: #555a61; }
@@ -1236,8 +1136,6 @@ body.sheet-open { overflow: hidden; }
   .app-header h1 { font-size: 0.86rem; }
   .sync-pill { max-width: 112px; }
   .sync-pill span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .hero h2 { font-size: 2.25rem; }
-  .hero-copy > p:last-child { font-size: 0.78rem; line-height: 1.4; }
   .search-field kbd { display: none; }
   .results-toolbar { align-items: flex-start; }
   .sort-control > label { display: none; }

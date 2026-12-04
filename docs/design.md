@@ -8,16 +8,15 @@ The interface is mobile-first and uses the same application on a phone and deskt
 
 ## Information architecture
 
-The catalog screen has four layers:
+Journey and Project start with search below the profile tabs.
 
-1. **At-a-glance summary** — total active journeys plus ongoing, paused, planned, and investigate counts.
-2. **Find and narrow** — full-text search, lifecycle filters, media filters, and sorting.
-3. **Journey cards** — work title, optional unit, classification, status, relevant date, year, and rating.
-4. **Detail sheet** — notes/review, full lifecycle timeline, progress actions, corrections, and technical record information.
+1. **Find and narrow** — full-text search, lifecycle filters with counts, and sorting. Journey media and Project category chips support multiple selections. A single source chip filters Project. Status counts use search and the other filters across all statuses.
+2. **Compact Journey and Project cards** — classification and status above the title and optional unit, and milestone information below. Journey also shows the release year and rating when available.
+3. **Detail sheet** — notes/review, full lifecycle timeline, progress actions, corrections, and technical record information.
 
 On a phone, details open as a bottom sheet. On a larger screen, the same sheet becomes a right-side panel, preserving a single interaction model across devices.
 
-Project uses shorter cards with the current lifecycle milestone. Task puts quick entry above the Ready, Done, and Trash lists. Each task row has separate tap targets for the title, status change, and Trash. The title opens the shared sheet for notes and record information. Done tasks can be reopened from their list or from the immediate Undo action.
+Task puts quick entry above the Ready, Done, and Trash lists. Each task row has separate tap targets for the title, status change, and Trash. The title opens the shared sheet for notes and record information. Done tasks can be reopened from their list or from the immediate Undo action.
 
 ## Browser control and server lifecycle
 

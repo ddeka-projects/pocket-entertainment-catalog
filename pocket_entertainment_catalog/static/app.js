@@ -62,8 +62,6 @@ const elements = {
   statusFilters: document.querySelector("#status-filters"),
   mediaFilters: document.querySelector("#media-filters"),
   resultCount: document.querySelector("#results-count"),
-  catalogSummary: document.querySelector("#catalog-summary"),
-  totalCount: document.querySelector("#total-count"),
   add: document.querySelector("#add-entry"),
   clearFilters: document.querySelector("#clear-filters"),
   syncButton: document.querySelector("#sync-button"),
@@ -83,7 +81,7 @@ const state = {
   mediaTypes: Object.keys(MEDIA),
   statuses: Object.keys(STATUS),
   statusFilter: isTask ? "ready" : "all",
-  mediaFilter: "all",
+  mediaFilter: new Set(),
   search: "",
   sort: "journey",
   sortDirections: {
@@ -99,7 +97,7 @@ const state = {
   refreshing: false,
   catalogRevision: null,
   categories: [],
-  categoryFilter: "all",
+  categoryFilter: new Set(),
   sourceOngoingFilter: "all",
   page: 1,
   pages: 1,
@@ -190,7 +188,6 @@ async function loadCatalog({ quiet = false } = {}) {
     state.sync = payload.sync;
     state.catalogRevision = payload.catalog_revision;
     state.loading = false;
-    renderFilters();
     render();
     if (state.sheet.mode === "detail" && state.sheet.entryId) {
       const current = entryById(state.sheet.entryId);
@@ -227,40 +224,54 @@ function renderLoadError(error) {
   updateSync({ state: "error", message: error.message });
 }
 
-function renderFilters() {
-  if (isTask) return renderLocalStatusFilters(["ready", "done", "trash"]);
-  if (isProject) return renderProjectFilters();
-  const activeRecords = state.entries.filter(({ record }) => !record.deleted_at);
-  const statusCounts = Object.fromEntries(state.statuses.map((status) => [status, 0]));
-  let trashCount = 0;
-  for (const { record } of state.entries) {
-    if (record.deleted_at) trashCount += 1;
-    else statusCounts[record.status] = (statusCounts[record.status] || 0) + 1;
+function renderFilterChips(row, key, options, isSelected) {
+  const markup = options.map(([value, label]) =>
+    `<button class="filter-chip" type="button" data-${key}="${escapeAttribute(value)}" aria-pressed="${isSelected(value)}">${escapeHTML(label)}</button>`
+  ).join("");
+  if (row.innerHTML === markup) return;
+  const scrollLeft = row.scrollLeft;
+  const focused = document.activeElement?.parentElement === row
+    ? document.activeElement.dataset[key]
+    : null;
+  row.innerHTML = markup;
+  if (focused) [...row.children].find((button) => button.dataset[key] === focused)?.focus({ preventScroll: true });
+  row.scrollLeft = scrollLeft;
+}
+
+function renderStatusFilters(statuses, counts) {
+  const options = statuses.map((value) => [value, `${statusInfo(value).label} · ${counts[value] || 0}`]);
+  renderFilterChips(elements.statusFilters, "status", options, (value) => value === state.statusFilter);
+}
+
+function renderMultiSelectFilters(row, key, options, selection) {
+  renderFilterChips(row, key, options, (value) => value === "all" ? selection.size === 0 : selection.has(value));
+}
+
+function toggleFilter(selection, value) {
+  if (value === "all") selection.clear();
+  else if (!selection.delete(value)) selection.add(value);
+}
+
+function renderJourneyFilters(matches) {
+  const counts = { all: 0 };
+  for (const { record } of matches) {
+    const status = record.deleted_at ? "trash" : record.status;
+    counts[status] = (counts[status] || 0) + 1;
+    if (!record.deleted_at) counts.all += 1;
   }
-
-  elements.statusFilters.innerHTML = STATUS_ORDER.map((value) => {
-    const label = value === "all" ? "All" : value === "trash" ? "Trash" : statusInfo(value).label;
-    const count = value === "all" ? activeRecords.length : value === "trash" ? trashCount : statusCounts[value] || 0;
-    return `<button class="filter-chip" type="button" data-status="${value}" aria-pressed="${state.statusFilter === value}">${escapeHTML(label)} · ${count}</button>`;
-  }).join("");
-
-  const mediaValues = ["all", ...state.mediaTypes];
-  elements.mediaFilters.innerHTML = mediaValues.map((value) => {
-    const label = value === "all" ? "All media" : mediaInfo(value).label;
-    return `<button class="filter-chip" type="button" data-media="${value}" aria-pressed="${state.mediaFilter === value}">${escapeHTML(label)}</button>`;
-  }).join("");
+  renderStatusFilters(STATUS_ORDER, counts);
+  const options = [["all", "All media"], ...state.mediaTypes.map((type) => [type, mediaInfo(type).label])];
+  renderMultiSelectFilters(elements.mediaFilters, "media", options, state.mediaFilter);
 }
 
 function render() {
   if (isTask) return renderTasks();
-  if (isProject) return renderProjects();
-  const active = state.entries.filter(({ record }) => !record.deleted_at);
-  const statusCounts = countBy(active, ({ record }) => record.status);
-  elements.totalCount.textContent = String(active.length);
-  elements.catalogSummary.textContent = summaryText(statusCounts);
+  if (isProject) return renderLocalRows(cardTemplate);
   updateSync(state.sync);
 
-  const visible = visibleEntries();
+  const matches = matchingJourneys();
+  renderJourneyFilters(matches);
+  const visible = visibleEntries(matches);
   elements.grid.removeAttribute("aria-busy");
   elements.grid.innerHTML = visible.map(cardTemplate).join("");
   elements.empty.hidden = visible.length !== 0;
@@ -269,17 +280,10 @@ function render() {
   elements.resultCount.textContent = `${visible.length} ${label}`;
 }
 
-function visibleEntries() {
+function matchingJourneys() {
   const query = normalizeSearch(state.search);
-  const filtered = state.entries.filter(({ record }) => {
-    const isDeleted = Boolean(record.deleted_at);
-    if (state.statusFilter === "trash") {
-      if (!isDeleted) return false;
-    } else {
-      if (isDeleted) return false;
-      if (state.statusFilter !== "all" && record.status !== state.statusFilter) return false;
-    }
-    if (state.mediaFilter !== "all" && record.media_type !== state.mediaFilter) return false;
+  return state.entries.filter(({ record }) => {
+    if (state.mediaFilter.size && !state.mediaFilter.has(record.media_type)) return false;
     if (!query) return true;
     return normalizeSearch([
       record.work_title,
@@ -290,7 +294,13 @@ function visibleEntries() {
       statusInfo(record.status).label,
     ].filter(Boolean).join(" ")).includes(query);
   });
+}
 
+function visibleEntries(matches) {
+  const filtered = matches.filter(({ record }) => {
+    if (state.statusFilter === "trash") return Boolean(record.deleted_at);
+    return !record.deleted_at && (state.statusFilter === "all" || record.status === state.statusFilter);
+  });
   const direction = state.sortDirections[state.sort] === "asc" ? 1 : -1;
   return filtered.sort((left, right) => {
     const a = left.record;
@@ -339,53 +349,34 @@ function updateSortDirectionControl() {
   elements.sortDirection.title = description;
 }
 
-function cardTemplate(entry) {
-  const record = entry.record;
-  const media = mediaInfo(record.media_type);
-  const status = statusInfo(record.status);
-  const dateLabel = cardDate(record);
-  const year = record.release_year ? String(record.release_year) : "";
-  const supplemental = [dateLabel, year].filter(Boolean).join(" · ") || "Date unknown";
-  const rating = record.rating === null
+function cardTemplate({ record }) {
+  const media = isProject ? null : mediaInfo(record.media_type);
+  const classification = media ? media.short || media.label : categoryLabel(record.category_id);
+  const mediaAttribute = media ? ` data-media="${escapeAttribute(record.media_type)}"` : "";
+  const status = !isProject && record.deleted_at ? "Deleted" : statusInfo(record.status).label;
+  const year = isProject ? "" : escapeHTML(record.release_year);
+  const supplemental = [cardDateTemplate(record), year].filter(Boolean).join(" · ");
+  const rating = isProject || record.rating === null
     ? ""
     : `<span class="rating-badge" aria-label="Rated ${record.rating} out of 10">${record.rating}<span>/10</span></span>`;
 
   return `
-    <button class="entry-card${record.deleted_at ? " deleted-card" : ""}" type="button" data-entry-id="${escapeAttribute(record.id)}" data-media="${escapeAttribute(record.media_type)}" data-status="${escapeAttribute(record.status)}">
+    <button class="entry-card${record.deleted_at ? " deleted-card" : ""}" type="button" data-entry-id="${escapeAttribute(record.id)}"${mediaAttribute} data-status="${escapeAttribute(record.status)}">
       <span class="card-rail" aria-hidden="true"></span>
       <span class="card-content">
         <span class="card-topline">
-          <span class="media-label">${escapeHTML(media.short || media.label)}</span>
-          <span class="status-label">${record.deleted_at ? "Deleted" : escapeHTML(status.label)}</span>
+          <span class="media-label">${escapeHTML(classification)}</span>
+          <span class="status-label">${escapeHTML(status)}</span>
         </span>
         <h2>${escapeHTML(record.work_title)}</h2>
         ${record.unit_title ? `<span class="unit-title">${escapeHTML(record.unit_title)}</span>` : ""}
-        <span class="card-footer"><span>${escapeHTML(supplemental)}</span>${rating}</span>
+        ${supplemental || rating ? `<span class="card-footer"><span>${supplemental}</span>${rating}</span>` : ""}
       </span>
     </button>`;
 }
 
-function summaryText(counts) {
-  const parts = [
-    pluralCount(counts.ongoing || 0, "ongoing journey", "ongoing journeys"),
-    pluralCount(counts.paused || 0, "paused journey", "paused journeys"),
-    pluralCount(counts.planned || 0, "planned next", "planned next"),
-    pluralCount(counts.investigate || 0, "on your radar", "on your radar"),
-  ];
-  return parts.join(" · ");
-}
-
 function pluralCount(value, singular, plural) {
   return `${value} ${value === 1 ? singular : plural}`;
-}
-
-function countBy(items, selector) {
-  const counts = {};
-  for (const item of items) {
-    const key = selector(item);
-    counts[key] = (counts[key] || 0) + 1;
-  }
-  return counts;
 }
 
 function normalizeSearch(value) {
@@ -404,18 +395,12 @@ function titleCase(value) {
   return String(value || "").replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-function cardDate(record) {
-  if (record.deleted_at) return `Deleted ${formatTimestamp(record.deleted_at)}`;
-  const field = {
-    investigate: "investigated_on",
-    planned: "planned_on",
-    ongoing: "started_on",
-    paused: "started_on",
-    completed: "ended_on",
-    discontinued: "ended_on",
-  }[record.status];
-  if (field && record.dates[field]) return formatDate(record.dates[field], { compact: true });
-  if (record.import?.position) return `Legacy #${record.import.position}`;
+function cardDateTemplate(record) {
+  if (!isProject && record.deleted_at) return `Deleted ${escapeHTML(formatTimestamp(record.deleted_at))}`;
+  const milestone = record.dates[STATUS_DATE_FIELDS[record.status].at(-1)];
+  if (milestone) return `<time datetime="${escapeAttribute(milestone)}">${escapeHTML(formatDate(milestone, { compact: true }))}</time>`;
+  if (isProject) return "";
+  if (record.import?.position) return `Legacy #${escapeHTML(record.import.position)}`;
   if (record.import) return "Legacy import";
   return "Date unknown";
 }
@@ -459,7 +444,6 @@ async function upsertEntry(entry) {
   } else {
     state.entries[index] = { ...entry, ordinal: state.entries[index].ordinal };
   }
-  renderFilters();
   render();
 }
 
@@ -665,7 +649,6 @@ function entryFormTemplate(record) {
     ? `<fieldset class="field full fieldset-reset"><legend>Rating</legend>${ratingPicker(record.rating)}</fieldset>`
     : "";
   return `
-    ${isCreate ? `<p class="form-note">Only the work title needs to be typed. New entries begin in <strong>Investigate</strong> with today’s date; the other details can be adjusted now or later.</p>` : ""}
     <form id="entry-form">
       <div class="form-grid">
         <label class="field full">
@@ -675,7 +658,6 @@ function entryFormTemplate(record) {
         <label class="field full">
           <span>Journey unit</span>
           <input name="unit_title" maxlength="200" autocomplete="off" placeholder="Season 2, Part 1, Finale…" value="${escapeAttribute(record?.unit_title || "")}">
-          <small>Optional and flexible. Use whatever best describes this continuous journey.</small>
         </label>
         <label class="field">
           <span>Media type</span>
@@ -707,16 +689,14 @@ function ratingPicker(selected = null, name = "rating") {
 }
 
 function preferredMediaType() {
-  if (state.mediaFilter !== "all" && state.mediaTypes.includes(state.mediaFilter)) {
-    return state.mediaFilter;
-  }
+  const choices = state.mediaFilter.size ? [...state.mediaFilter] : state.mediaTypes;
   try {
     const remembered = localStorage.getItem("pocket-catalog-last-media");
-    if (remembered && state.mediaTypes.includes(remembered)) return remembered;
+    if (remembered && choices.includes(remembered)) return remembered;
   } catch (_error) {
     // Storage can be unavailable in strict privacy modes.
   }
-  return state.mediaTypes.includes("anime") ? "anime" : state.mediaTypes[0];
+  return choices.includes("anime") ? "anime" : choices[0];
 }
 
 function rememberMediaType(value) {
@@ -1053,15 +1033,13 @@ elements.statusFilters.addEventListener("click", (event) => {
   if (!button) return;
   state.statusFilter = button.dataset.status;
   if (isLocalProfile) return refreshLocalFilters();
-  renderFilters();
   render();
 });
 
 elements.mediaFilters.addEventListener("click", (event) => {
   const button = event.target.closest("[data-media]");
   if (!button) return;
-  state.mediaFilter = button.dataset.media;
-  renderFilters();
+  toggleFilter(state.mediaFilter, button.dataset.media);
   render();
 });
 
@@ -1102,7 +1080,6 @@ elements.sheetBody.addEventListener("click", async (event) => {
   if (isLocalProfile && action === "download-backup") return downloadWorkFile("backup");
   if (isLocalProfile && action === "export-json") return downloadWorkFile("export");
   if (isProject && action.startsWith("category-")) return handleCategoryAction(action, event);
-  if (isProject && action === "add-legacy-project") return openLegacyCreate();
   if (action === "edit") await openEdit(state.sheet.entryId);
   if (action === "transition") await openTransition(state.sheet.entryId, event.target.closest("[data-target-status]").dataset.targetStatus);
   if (action === "correct-history") await openHistoryCorrection(state.sheet.entryId);
@@ -1136,14 +1113,14 @@ elements.sheetScrim.addEventListener("click", () => closeLayer());
 elements.syncButton.addEventListener("click", retrySync);
 elements.clearFilters.addEventListener("click", () => {
   state.statusFilter = isTask ? "ready" : "all";
-  state.mediaFilter = "all";
+  state.mediaFilter.clear();
   state.search = "";
   elements.search.value = "";
   if (isLocalProfile) {
-    state.categoryFilter = state.sourceOngoingFilter = "all";
+    state.categoryFilter.clear();
+    state.sourceOngoingFilter = "all";
     return refreshLocalFilters();
   }
-  renderFilters();
   render();
 });
 

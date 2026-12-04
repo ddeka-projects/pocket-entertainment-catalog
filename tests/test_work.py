@@ -235,7 +235,7 @@ class WorkTests(unittest.TestCase):
             }
         )
         self.assertEqual([completed], selected["entries"])
-        self.assertEqual(3, selected["counts"]["all"])
+        self.assertEqual({"all": 1, "completed": 1}, selected["counts"])
         self.assertEqual(1, self.service.catalog({"source_ongoing": "false"})["total"])
         self.assertEqual(
             1, self.service.catalog({"source_ongoing": "true", "status": "trash"})["total"]
@@ -256,6 +256,29 @@ class WorkTests(unittest.TestCase):
         for value in ("", "1", "0", "yes", "TRUE"):
             with self.assertRaises(InvalidRequest):
                 self.service.catalog({"source_ongoing": value})
+
+    def test_category_selection_and_counts_share_source_and_search_filters(self):
+        anime, games, manga = (self.category(name) for name in ("Anime", "Games", "Manga"))
+        base = {"work_title": "Trailer", "source_ongoing": True}
+        ongoing = self.service.create_legacy(
+            base | {"category_id": anime["id"], "status": "ongoing"}
+        )["entry"]
+        self.service.create_legacy(base | {"category_id": games["id"], "status": "paused"})
+        trashed = self.create(**base, category_id=games["id"])
+        self.service.delete(trashed["record"]["id"], expected_etag=trashed["etag"])
+        self.create(**base, category_id=manga["id"])
+        self.create(work_title="Trailer", category_id=anime["id"])
+        self.create(work_title="Episode", source_ongoing=True, category_id=anime["id"])
+        filters = {
+            "category": f"{anime['id']},{games['id']}",
+            "source_ongoing": "true",
+            "search": "trailer",
+        }
+        result = self.service.catalog(filters | {"status": "ongoing"})
+        self.assertEqual([ongoing], result["entries"])
+        self.assertEqual({"all": 2, "ongoing": 1, "paused": 1, "trash": 1}, result["counts"])
+        self.assertEqual(2, self.service.catalog(filters)["total"])
+        self.assertEqual(1, self.service.catalog(filters | {"status": "trash"})["total"])
 
     def test_sql_enforces_source_constraints_and_defaults_new_rows_to_false(self):
         project = self.create(source_ongoing=True)

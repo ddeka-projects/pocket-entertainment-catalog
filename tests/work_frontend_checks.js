@@ -1,5 +1,6 @@
 (async () => {
-  const initial = { entries: [], categories: [{ id: "uncategorized", name: "Uncategorized", work_count: 0 }],
+  const initial = { entries: [], categories: [{ id: "uncategorized", name: "Uncategorized", work_count: 0 },
+    { id: "anime", name: "Anime" }, { id: "games", name: "Games" }],
     statuses: Object.keys(STATUS), counts: {}, total: 0, page: 1, pages: 1, catalog_revision: "1" };
   check(pendingRequests[0].path === "/api/controller/claim", "Startup claims before reading data");
   mockRespond(pendingRequests[0], { token: "initial-token" });
@@ -24,16 +25,25 @@
   await older;
   check(state.total === 7 && state.catalogRevision === "3", "Stale search result ignored");
 
+  async function selectFilter(id, key, value, expectedQuery) {
+    const row = document.querySelector(id);
+    const clicked = row.listeners.click[0]({ target: { closest: () => ({ dataset: { [key]: value } }) } });
+    const request = pendingRequests.at(-1);
+    check(request.path.includes(expectedQuery) && request.path.includes("page=1&"), "The selected filter is sent to the server at page one");
+    mockRespond(request, initial);
+    await clicked;
+  }
   state.page = 7;
-  document.querySelector("#work-source").listeners.change[0]({ target: { value: "true" } });
-  const sourceRequest = pendingRequests[pendingRequests.length - 1];
-  check(sourceRequest.path.includes("source_ongoing=true") && sourceRequest.path.includes("page=1&"), "Source filter is sent to the server and resets pagination");
-  check(document.querySelector("#work-source").value === "true", "Source filter keeps its selected value");
-  mockRespond(sourceRequest, initial);
-  await flushMicrotasks();
+  await selectFilter("#work-category", "category", "anime", "category=anime&");
+  await selectFilter("#work-category", "category", "games", "category=anime%2Cgames&");
+  check(document.querySelector("#work-category").innerHTML.includes('data-category="games" aria-pressed="true"'), "Multiple category chips stay selected");
+  await selectFilter("#work-category", "category", "anime", "category=games&");
+  await selectFilter("#work-source", "source", "true", "source_ongoing=true");
+  await selectFilter("#work-source", "source", "false", "source_ongoing=false");
+  check(document.querySelector("#work-source").innerHTML.includes('data-source="true" aria-pressed="false"'), "Selecting a Source chip replaces the previous selection");
   const cleared = elements.clearFilters.listeners.click[0]();
   const clearRequest = pendingRequests[pendingRequests.length - 1];
-  check(clearRequest.path.includes("source_ongoing=all") && state.sourceOngoingFilter === "all", "Clear filters also resets Source Ongoing");
+  check(clearRequest.path.includes("category=all&source_ongoing=all"), "Clear filters resets Category and Source");
   mockRespond(clearRequest, initial);
   await cleared;
 
@@ -87,18 +97,15 @@
   check(form.includes('<select name="category_id" required>'), "Category selection uses existing options");
   check(!form.includes('name="rating"') && !form.includes('name="priority"'), "Investigate has no rating or priority");
   check(form.includes('name="source_ongoing" type="checkbox">'), "New projects default Source Ongoing to unchecked");
-  const legacyForm = projectFormTemplate(null, { legacy: true });
-  check(legacyForm.includes('data-legacy="true"') && legacyForm.includes('name="status"'), "Legacy creation explicitly selects an existing status");
-  check(!legacyForm.includes('name="priority"') && !legacyForm.includes('type="date"'), "Legacy creation only needs a status for history");
-  check(form.includes('data-action="add-legacy-project"') && !form.includes('name="status"'), "Ordinary creation offers a separate legacy flow");
+  check(!form.includes("Add legacy project") && !form.includes('name="status"'), "The project form only offers standard creation");
 
   const sourceProject = { id: "source-project", work_title: "Still releasing", category_id: "uncategorized",
     status: "completed", source_ongoing: true, release_year: 2000,
     dates: { investigated_on: "2020-01-01", planned_on: "2020-01-02", started_on: "2020-01-03", ended_on: "2020-01-04" } };
-  const projectCard = projectCardTemplate({ record: sourceProject });
+  const projectCard = cardTemplate({ record: sourceProject });
   check(!projectCard.includes("Source Ongoing") && !projectCard.includes("2000"), "Compact project cards leave metadata to the detail sheet");
   check(projectCard.includes('datetime="2020-01-04"'), "Completed cards show the Ended milestone");
-  check(projectCardTemplate({ record: { ...sourceProject, status: "paused" } }).includes('datetime="2020-01-03"'), "Paused cards use the Started milestone");
+  check(cardTemplate({ record: { ...sourceProject, status: "paused" } }).includes('datetime="2020-01-03"'), "Paused cards use the Started milestone");
   for (const status of ["completed", "discontinued"]) {
     const terminalForm = projectFormTemplate({ ...sourceProject, status });
     check(terminalForm.includes('name="source_ongoing" type="checkbox" checked>'), "Terminal projects keep an editable source checkbox");
@@ -118,7 +125,6 @@
     state.sheet.entryId = sourceProject.id;
     state.detailEntry = { record: sourceProject, etag: "source-version" };
     const editForm = mockNode("source-edit-form");
-    editForm.dataset.legacy = "false";
     editForm.values = { ...sourceProject, source_ongoing: enabled ? "on" : null };
     const submitted = submitProjectEntry(editForm);
     const saveRequest = pendingRequests[pendingRequests.length - 1];

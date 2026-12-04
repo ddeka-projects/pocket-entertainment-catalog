@@ -4,15 +4,17 @@ A small, self-hosted catalog for tracking entertainment as journey units: a seas
 
 Switch between **Journey** for watching, reading, and gaming, **Project** for editing projects, and **Task** for quick edits and clips.
 
+Tap multiple media chips in Journey or category chips in Project to see their entries together. Tap **All media** or **All categories** to reset that selection. Status counts reflect search and the active filters across all statuses.
+
 Journey's database is [`data/catalog.jsonl`](data/catalog.jsonl), with automatic Git synchronization. Project and Task share a local SQLite database, created automatically on first startup. The application uses Python 3.11 or newer and only the standard library. Windows setup creates a repository-local `.venv`, matching the sibling apps.
 
 ## Project
 
 Open **Add project** to give an editing project a work title, an optional unit title, and a category. Projects begin in Investigate and move through `Investigate → Planned → Ongoing ⇄ Paused → Completed / Discontinued`. Resume a paused project before finishing it. Project cards show the category, title, optional unit, status, and the current milestone date when known. Paused projects show the Started date.
 
-Project details include notes, release year, and **Source Ongoing** for projects whose source material is still being released. The **Source** filter uses that flag in every lifecycle status. Use **Categories** to create, rename, or delete categories. Deleting a category moves its projects, including Trash, to **Uncategorized**.
+Project details include notes, release year, and **Source Ongoing** for projects whose source material is still being released. The **Source** row filters that flag across all lifecycle statuses. Use **Manage categories** beside the category chips to create, rename, or delete categories. Deleting a category moves its projects, including Trash, to **Uncategorized**.
 
-Use **Correct History** to correct a project's status and dates together. Saving clears milestones after the selected status. For historical work, choose **Add project → Add legacy project** and select its existing status. You can fill the milestone dates later in **Correct History**.
+Use **Correct History** to correct a project's status and dates together or fill in milestones on a backfilled project. Saving clears milestones after the selected status.
 
 ## Task
 

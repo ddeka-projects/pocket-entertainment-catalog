@@ -46,18 +46,6 @@
     </nav>
 
     <main class="app-shell">
-      <section class="hero" aria-labelledby="hero-title">
-        <div class="hero-copy">
-          <p class="eyebrow">Your journey, one entry at a time</p>
-          <h2 id="hero-title">What’s next?</h2>
-          <p id="catalog-summary">Loading your catalog…</p>
-        </div>
-        <div class="hero-orbit" aria-hidden="true">
-          <span class="orbit-number" id="total-count">—</span>
-          <span class="orbit-label">journeys</span>
-        </div>
-      </section>
-
       <form class="task-composer" id="task-composer" hidden>
         <div class="task-compose-controls">
           <input name="title" aria-label="Task title" placeholder="Add a task…" required maxlength="600" autocomplete="off" enterkeyhint="done">
@@ -82,9 +70,17 @@
         <div class="filter-row media-filters" id="media-filters" role="group" aria-label="Filter by media type"></div>
 
         <div class="work-controls" id="work-controls" hidden>
-          <label class="field"><span>Category</span><select id="work-category"><option value="all">All categories</option></select></label>
-          <label class="field"><span>Source</span><select id="work-source"><option value="all">All source states</option><option value="true">Source Ongoing</option><option value="false">Source not ongoing</option></select></label>
-          <button class="secondary-button" id="manage-categories" type="button">Categories</button>
+          <div>
+            <div class="filter-heading">
+              <span id="work-category-label">Category</span>
+              <button class="text-button" id="manage-categories" type="button">Manage categories</button>
+            </div>
+            <div class="filter-row media-filters" id="work-category" role="group" aria-labelledby="work-category-label"></div>
+          </div>
+          <div>
+            <div class="filter-heading" id="work-source-label">Source</div>
+            <div class="filter-row media-filters" id="work-source" role="group" aria-labelledby="work-source-label"></div>
+          </div>
         </div>
 
         <div class="results-toolbar">

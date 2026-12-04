@@ -49,7 +49,7 @@ Data routes require `X-Page-Id` and `X-Controller-Token`. Edits, status changes,
 | `GET /api/work/catalog` | Filtered project page with counts, categories, and revision. |
 | `GET /api/work/entries/{id}` | Project and ETag, including Trash. |
 | `POST /api/work/entries` | Create a project in Investigate with today's local date. |
-| `POST /api/work/legacy` | Create a historical project with `status` and unknown milestone dates. |
+| `POST /api/work/legacy` | Backend backfill for historical projects with a supplied `status` and unknown milestone dates. |
 | `PATCH /api/work/entries/{id}` | Edit project details. |
 | `POST /api/work/entries/{id}/transition` | Sequential project status change, date, and optional notes. |
 | `PUT /api/work/entries/{id}/history` | Correct project `dates` and optionally `status`. |
@@ -69,7 +69,7 @@ Data routes require `X-Page-Id` and `X-Controller-Token`. Edits, status changes,
 | `GET /api/work/backup` | Consistent SQLite backup of both profiles. |
 | `GET /api/work/export` | JSON snapshot with `schema_version: 4`, `projects`, `tasks`, and `categories`, including Trash. |
 
-Both catalogs accept `search`, `direction` (`asc` or `desc`), `page`, and `page_size` (1–100, with 48 in the UI). Project adds `category`, `source_ongoing` (`all`, `true`, or `false`), `status` (`all`, `trash`, or a project status), and `sort` (`journey`, `title`, or `updated`). Task accepts `status` (`ready`, `done`, or `trash`) and `sort` (`created`, `title`, or `updated`). Counts include each full status bucket. Pagination clamps after deletions or status changes.
+Both catalogs accept `search`, `direction` (`asc` or `desc`), `page`, and `page_size` (1–100, with 48 in the UI). Project adds `category` (`all` or comma-separated category IDs), `source_ongoing` (`all`, `true`, or `false`), `status` (`all`, `trash`, or a project status), and `sort` (`journey`, `title`, or `updated`). Project counts apply search, category, and source filters to every status bucket before pagination. Task accepts `status` (`ready`, `done`, or `trash`) and `sort` (`created`, `title`, or `updated`). Task counts cover the full status buckets. Pagination clamps after deletions or status changes.
 
 ## Backups
 
